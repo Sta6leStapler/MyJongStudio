@@ -1056,11 +1056,50 @@ class LocalMatchGame:
         discard_tid = self.last_discard_tile
         from_seat = self.last_discard_seat
 
-        # 鳴き判断レビュー（ロン以外のポン/チー/スルー機会を記録）
-        if action in ("pon", "chi", "skip") and (
-            self.pending_call_options.get("can_pon") or self.pending_call_options.get("can_chi")
+        # 鳴き判断レビュー（ロン以外のポン/チー/カン/スルー機会を評価値＆局面スナップショット付きで記録）
+        if action in ("pon", "chi", "kan", "skip") and (
+            self.pending_call_options.get("can_pon")
+            or self.pending_call_options.get("can_chi")
+            or self.pending_call_options.get("can_kan")
         ):
             rel = (from_seat - 0) % 4
+            opps_for_user = self._get_opponents_info(0)
+            has_riichi_threat = any(o.get("is_riichi", False) for o in opps_for_user)
+            call_eval = evaluate_meld_options_for_coach(
+                hand136=self.hands[0],
+                melds=self.melds[0],
+                discard_tid=discard_tid,
+                pending_call=self.pending_call_options,
+                from_seat_rel=rel,
+                dora_indicators136=self.dora_indicators,
+                round_wind=self.round_wind,
+                seat_wind=self._get_seat_wind(0),
+                turn=self.turn_count,
+                visible34=self._get_visible34(),
+                has_riichi_threat=has_riichi_threat,
+                score_situation=self._infer_score_situation(0),
+                rule_profile=self.rule_profile,
+            )
+            opts = call_eval.get("options", [])
+            best_opt = opts[0] if opts else None
+            chosen_opt = None
+            if action == "chi" and meld_tile_ids:
+                target_set = set(meld_tile_ids)
+                chosen_opt = next(
+                    (o for o in opts if o["action"] == "chi" and set(o.get("consume_ids", [])) == target_set),
+                    None,
+                )
+            if chosen_opt is None:
+                chosen_opt = next((o for o in opts if o["action"] == action), None)
+
+            action_ja_map = {"pon": "ポン", "chi": "チー", "kan": "大明槓", "skip": "スルー"}
+            best_raw = float(best_opt["raw_score"]) if best_opt else 0.0
+            chosen_raw = float(chosen_opt["raw_score"]) if chosen_opt else best_raw - 80.0
+            ev_loss = round(max(0.0, best_raw - chosen_raw), 1)
+            is_match = bool(best_opt and chosen_opt and (best_opt["action"] == chosen_opt["action"] or ev_loss <= 15.0))
+            meld_score = round(max(0.0, min(100.0, 100.0 - ev_loss * 0.45)), 1)
+            severity = "optimal" if is_match else ("blunder" if ev_loss >= 110.0 else ("mistake" if ev_loss >= 40.0 else "minor"))
+
             meld_rev = evaluate_user_meld_decision(
                 hand136=self.hands[0],
                 melds=self.melds[0],
@@ -1072,7 +1111,42 @@ class LocalMatchGame:
                 user_action=action,
                 rule_profile=self.rule_profile,
             )
-            meld_rev["turn"] = self.turn_count
+            meld_rev.update({
+                "kind": "meld",
+                "turn": self.turn_count,
+                "round_label": self._round_label_from_index(self.kyoku_index),
+                "seat_wind_name": WIND_NAMES[self._get_seat_wind(0)],
+                "rule_profile": self.rule_profile,
+                "is_match": is_match,
+                "ev_loss": ev_loss,
+                "score": meld_score,
+                "severity": severity,
+                "user_action_label": chosen_opt["label"] if chosen_opt else action_ja_map.get(action, action),
+                "best_action_label": best_opt["label"] if best_opt else "スルー",
+                "chosen_prob": chosen_opt["ai_prob"] if chosen_opt else 0.0,
+                "best_prob": best_opt["ai_prob"] if best_opt else 100.0,
+                "discard_tile": tile136_to_dict(discard_tid),
+                "from_name": self.player_names[from_seat],
+                "dora_indicators": [tile136_to_dict(d) for d in self.dora_indicators],
+                "dora_tiles": [tile34_to_dict(get_dora_tile34(d // 4)) for d in self.dora_indicators],
+                "hand": [tile136_to_dict(t) for t in sorted(self.hands[0])],
+                "hand_str": tiles136_to_hand_string(self.hands[0]),
+                "user_melds": list(self.melds[0]),
+                "opponents_snapshot": [
+                    {
+                        "seat": p,
+                        "name": self.player_names[p],
+                        "wind": WIND_NAMES[self._get_seat_wind(p)],
+                        "score": self.scores[p],
+                        "is_riichi": self.is_riichi[p],
+                        "discards": [d["tile"] for d in self.discards[p]],
+                        "melds": list(self.melds[p]),
+                    }
+                    for p in range(4)
+                ],
+                "meld_options": opts,
+                "summary": call_eval.get("summary", ""),
+            })
             self.user_meld_reviews.append(meld_rev)
 
         if action == "ron":
@@ -1238,6 +1312,100 @@ class LocalMatchGame:
         if finished:
             self.match_summary = build_paifu_review_summary(rec)
 
+    def _build_round_grade(self) -> Dict[str, Any]:
+        """打牌評価値（EVロス・連続スコア）＋鳴き判断評価値を統合した局後成績レポートを生成する"""
+        d_revs = self.user_turn_reviews
+        m_revs = self.user_meld_reviews
+
+        d_cnt = len(d_revs)
+        m_cnt = len(m_revs)
+        total_cnt = d_cnt + m_cnt
+
+        d_scores = [float(r.get("score", 100.0 if r.get("is_match") else 60.0)) for r in d_revs]
+        m_scores = [float(m.get("score", 100.0 if m.get("is_match") else 55.0)) for m in m_revs]
+        all_scores = d_scores + m_scores
+
+        discard_score = round(sum(d_scores) / d_cnt, 1) if d_cnt > 0 else 100.0
+        meld_score = round(sum(m_scores) / m_cnt, 1) if m_cnt > 0 else None
+        overall_score = round(sum(all_scores) / total_cnt, 1) if total_cnt > 0 else 100.0
+
+        exact_matches = sum(1 for r in d_revs if r.get("is_match"))
+        exact_match_rate = round((exact_matches / d_cnt) * 100.0, 1) if d_cnt > 0 else 100.0
+
+        # 良手率（最善または僅差の次善手：打牌・鳴き込み）
+        good_cnt = sum(1 for r in d_revs if r.get("is_match") or float(r.get("ev_loss", 0.0)) <= 18.0 or float(r.get("score", 0.0)) >= 85.0)
+        good_cnt += sum(1 for m in m_revs if m.get("is_match") or float(m.get("ev_loss", 0.0)) <= 18.0 or float(m.get("score", 0.0)) >= 85.0)
+        good_rate = round((good_cnt / total_cnt) * 100.0, 1) if total_cnt > 0 else 100.0
+
+        meld_matches = sum(1 for m in m_revs if m.get("is_match"))
+        meld_match_rate = round((meld_matches / m_cnt) * 100.0, 1) if m_cnt > 0 else None
+
+        total_ev_loss = round(
+            sum(float(r.get("ev_loss", 0.0)) for r in d_revs) + sum(float(m.get("ev_loss", 0.0)) for m in m_revs),
+            1,
+        )
+        avg_ev_loss = round(total_ev_loss / total_cnt, 1) if total_cnt > 0 else 0.0
+
+        blunders = sum(1 for r in d_revs if r.get("severity") == "blunder") + sum(1 for m in m_revs if m.get("severity") == "blunder")
+        mistakes = sum(1 for r in d_revs if r.get("severity") == "mistake") + sum(1 for m in m_revs if m.get("severity") == "mistake")
+
+        # 総合ランク算出
+        if overall_score >= 93.0 and blunders == 0:
+            grade, grade_color = "S+", "#fde047"
+            comment = "圧巻の精度です！打牌・鳴き判断ともに期待値ロスが極めて小さく、雀聖レベルの選択でした。"
+        elif overall_score >= 86.0:
+            grade, grade_color = "S", "#34d399"
+            comment = "非常に高水準な内容です。細かい次善手を詰めればさらに安定した収支に繋がります。"
+        elif overall_score >= 78.0:
+            grade, grade_color = "A", "#38bdf8"
+            comment = "良好なバランスで打てています。下の注目ミス局面をタップして振り返るとさらに伸びます。"
+        elif overall_score >= 68.0:
+            grade, grade_color = "B", "#fbbf24"
+            comment = "いくつか大きめの期待値ロスがありました。悪手カードをタップして最善手順を確認しましょう。"
+        elif overall_score >= 55.0:
+            grade, grade_color = "C", "#fb923c"
+            comment = "損失の大きい選択が複数見られます。牌効率・押し引き・鳴き基準を局面再現で復習しましょう。"
+        else:
+            grade, grade_color = "D", "#f43f5e"
+            comment = "大きな期待値ロスが重なった局でした。ワースト局面をタップしてAIの評価値を確認しましょう。"
+
+        # 打牌ミス＋鳴きミスをEVロス降順で統合した再現可能リスト
+        notable: List[Dict[str, Any]] = []
+        for idx, r in enumerate(d_revs):
+            if not r.get("is_match") and float(r.get("ev_loss", 0.0)) >= 12.0:
+                entry = dict(r)
+                entry["kind"] = "discard"
+                entry["review_index"] = idx
+                notable.append(entry)
+        for idx, m in enumerate(m_revs):
+            if not m.get("is_match") and float(m.get("ev_loss", 0.0)) >= 15.0:
+                entry = dict(m)
+                entry["kind"] = "meld"
+                entry["review_index"] = idx
+                notable.append(entry)
+
+        notable.sort(key=lambda x: -float(x.get("ev_loss", 0.0)))
+
+        return {
+            "overall_score": overall_score,
+            "grade": grade,
+            "grade_color": grade_color,
+            "comment": comment,
+            "discard_score": discard_score,
+            "meld_score": meld_score,
+            "exact_match_rate": exact_match_rate,
+            "good_rate": good_rate,
+            "meld_match_rate": meld_match_rate,
+            "total_decisions": total_cnt,
+            "discard_count": d_cnt,
+            "meld_count": m_cnt,
+            "blunders": blunders,
+            "mistakes": mistakes,
+            "total_ev_loss": total_ev_loss,
+            "avg_ev_loss": avg_ev_loss,
+            "notable_mistakes": notable[:6],
+        }
+
     def _finish_round_by_win(
         self,
         winner_seat: int,
@@ -1281,6 +1449,7 @@ class LocalMatchGame:
         )
 
         current_round_label = self._round_label_from_index(self.kyoku_index)
+        round_grade = self._build_round_grade()
         worst_plays = sorted(
             [r for r in self.user_turn_reviews if not r["is_match"]],
             key=lambda x: -x["ev_loss"],
@@ -1318,6 +1487,8 @@ class LocalMatchGame:
             "reviews": self.user_turn_reviews,
             "worst_plays": worst_plays,
             "meld_reviews": self.user_meld_reviews,
+            "round_grade": round_grade,
+            "notable_mistakes": round_grade["notable_mistakes"],
             "blind_mode": self.blind_mode,
         }
 
@@ -1370,6 +1541,7 @@ class LocalMatchGame:
                 self.scores[p] += score_deltas[p]
 
         current_round_label = self._round_label_from_index(self.kyoku_index)
+        round_grade = self._build_round_grade()
         worst_plays = sorted(
             [r for r in self.user_turn_reviews if not r["is_match"]],
             key=lambda x: -x["ev_loss"],
@@ -1399,6 +1571,8 @@ class LocalMatchGame:
             "reviews": self.user_turn_reviews,
             "worst_plays": worst_plays,
             "meld_reviews": self.user_meld_reviews,
+            "round_grade": round_grade,
+            "notable_mistakes": round_grade["notable_mistakes"],
             "blind_mode": self.blind_mode,
         }
 

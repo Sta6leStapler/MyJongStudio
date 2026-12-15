@@ -3765,6 +3765,340 @@ button,
   gap: 6px;
 }
 
+/* ==================== 手動理牌ドラッグ＆ドロップ挿入UI ==================== */
+.hand-tiles-container.manual-sort-active {
+  touch-action: none;
+}
+
+.hand-tiles-container.manual-sort-active .tile-wrapper {
+  cursor: grab;
+}
+
+.hand-tiles-container.manual-sort-active .tile-wrapper:active {
+  cursor: grabbing;
+}
+
+.tile-wrapper.dragging-source {
+  opacity: 0.28;
+  transform: scale(0.92);
+}
+
+.tile-wrapper.drop-insert-left::before {
+  content: "";
+  position: absolute;
+  left: -3px;
+  top: 2px;
+  bottom: 2px;
+  width: 4px;
+  border-radius: 999px;
+  background: #fde047;
+  box-shadow: 0 0 10px rgba(253, 224, 71, 0.95);
+  z-index: 20;
+  pointer-events: none;
+}
+
+.tile-wrapper.drop-insert-right::after {
+  content: "";
+  position: absolute;
+  right: -3px;
+  top: 2px;
+  bottom: 2px;
+  width: 4px;
+  border-radius: 999px;
+  background: #fde047;
+  box-shadow: 0 0 10px rgba(253, 224, 71, 0.95);
+  z-index: 20;
+  pointer-events: none;
+}
+
+.drag-tile-ghost {
+  position: fixed !important;
+  transform: translate(-50%, -65%) scale(1.14) !important;
+  pointer-events: none !important;
+  z-index: 9999 !important;
+  opacity: 0.94;
+  box-shadow: 0 14px 28px rgba(0, 0, 0, 0.72), 0 0 0 2.5px #fde047 !important;
+}
+
+/* ==================== 局後AI総合評価レポート＆タップ可能な悪手カード ==================== */
+.round-grade-card {
+  margin-top: 10px;
+  background: rgba(0, 0, 0, 0.24);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.round-grade-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.round-grade-badge {
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  border: 3px solid #38bdf8;
+  background: rgba(8, 20, 16, 0.85);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  box-shadow: 0 0 16px rgba(0, 0, 0, 0.45);
+}
+
+.rg-rank {
+  font-size: 1.35rem;
+  font-weight: 900;
+  line-height: 1;
+}
+
+.rg-score {
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: #e2e8f0;
+  margin-top: 2px;
+}
+
+.round-grade-meta {
+  flex: 1;
+  min-width: 200px;
+}
+
+.round-grade-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.rg-chip {
+  font-size: 0.74rem;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 999px;
+  padding: 2px 8px;
+  color: #cbd5e1;
+}
+
+.rg-chip strong {
+  color: #f8fafc;
+}
+
+.rg-comment {
+  margin-top: 6px;
+  font-size: 0.8rem;
+  color: #e2e8f0;
+  line-height: 1.45;
+}
+
+.mistake-review-card {
+  width: 100%;
+  text-align: left;
+  background: rgba(0, 0, 0, 0.34);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-left: 4px solid #f59e0b;
+  color: var(--text-main);
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 0.82rem;
+  cursor: pointer;
+  transition: transform 0.12s ease, background 0.15s ease, border-color 0.15s ease;
+}
+
+.mistake-review-card.sev-border-blunder {
+  border-left-color: #f43f5e;
+}
+
+.mistake-review-card:hover {
+  background: rgba(230, 193, 90, 0.12);
+  border-color: rgba(230, 193, 90, 0.55);
+  transform: translateY(-1px);
+}
+
+.mrc-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mrc-open-pill {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #5eead4;
+  background: rgba(45, 212, 191, 0.15);
+  border: 1px solid rgba(45, 212, 191, 0.45);
+  border-radius: 999px;
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+
+.mrc-reason {
+  color: #cbd5e1;
+  margin-top: 4px;
+  font-size: 0.78rem;
+  line-height: 1.42;
+}
+
+/* ==================== 悪手・疑問手 局面再現モーダル ==================== */
+.mistake-replay-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 260;
+  background: rgba(0, 0, 0, 0.72);
+  backdrop-filter: blur(4px);
+}
+
+.mistake-replay-modal {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 265;
+  width: min(760px, calc(100vw - 16px));
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  background: linear-gradient(160deg, #152b23 0%, #0b1612 100%);
+  border: 1.5px solid var(--accent-gold);
+  border-radius: 14px;
+  padding: 12px 14px;
+  box-shadow: 0 22px 56px rgba(0, 0, 0, 0.88);
+}
+
+.mistake-replay-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  padding-bottom: 8px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid rgba(230, 193, 90, 0.3);
+}
+
+.mistake-replay-body {
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-right: 2px;
+}
+
+.mr-situation-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  background: rgba(0, 0, 0, 0.3);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 0.82rem;
+}
+
+.mr-dora-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.mr-dora-wrap .mj-tile.small-tile {
+  width: 22px;
+  height: 30px;
+}
+
+.mr-compare-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.mr-compare-card {
+  border-radius: 9px;
+  padding: 8px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.mr-compare-card.chosen {
+  background: rgba(244, 63, 94, 0.14);
+  border-color: rgba(244, 63, 94, 0.5);
+}
+
+.mr-compare-card.best {
+  background: rgba(16, 185, 129, 0.15);
+  border-color: rgba(52, 211, 153, 0.55);
+}
+
+.mr-comp-tag {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #cbd5e1;
+}
+
+.mr-comp-main {
+  font-size: 1.05rem;
+  font-weight: 800;
+  margin: 2px 0;
+  color: #f8fafc;
+}
+
+.mr-comp-sub {
+  font-size: 0.74rem;
+  color: #cbd5e1;
+}
+
+.mr-section {
+  background: rgba(0, 0, 0, 0.24);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 9px;
+  padding: 8px 10px;
+}
+
+.mr-section-title {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--accent-gold);
+  margin-bottom: 6px;
+}
+
+.mr-hand-row {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: nowrap;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 4px 0;
+}
+
+.mr-tile-tag {
+  margin-top: 2px;
+  font-size: 0.58rem;
+  font-weight: 800;
+  padding: 1px 4px;
+  border-radius: 4px;
+  line-height: 1.1;
+}
+
+.mr-tile-tag.best {
+  background: #10b981;
+  color: #052e16;
+}
+
+.mr-tile-tag.chosen {
+  background: #f43f5e;
+  color: #fff;
+}
+
+body.ui-mobile .mr-compare-grid {
+  grid-template-columns: 1fr;
+}
+
 /* ==================== スマホ向け補助要素（PCでは非表示） ==================== */
 .mobile-match-bar,
 .mobile-only-close {

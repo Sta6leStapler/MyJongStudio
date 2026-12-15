@@ -47,6 +47,9 @@ const state = {
   autoActionTimer: null,
   manualHandOrder: [],
   manualHandRoundKey: "",
+  lastAutoPlacedDrawKey: "",
+  suppressTileClickUntil: 0,
+  lastRoundMistakes: [],
 };
 
 function clearAutoActionTimer() {
@@ -816,6 +819,11 @@ function createTileElement(tile, options = {}) {
 
   if (onClick) {
     tileDiv.addEventListener("click", (ev) => {
+      if (Date.now() < state.suppressTileClickUntil) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        return;
+      }
       // スマホUIでは手牌（通常サイズ牌）の誤タップ打牌を防ぐため2タップ確定にする
       if (isMobileUIActive() && !small) {
         ev.stopPropagation();
@@ -1094,6 +1102,7 @@ async function startNewRound(resetMatch = false) {
   state.lastSeatToasts = {};
   state.manualHandOrder = [];
   state.manualHandRoundKey = "";
+  state.lastAutoPlacedDrawKey = "";
   const params = new URLSearchParams();
   params.set("reset_match", resetMatch ? "true" : "false");
   params.set("rule_profile", state.ruleProfile);
@@ -1705,15 +1714,17 @@ function renderMatchView(animStepIdx = null) {
   actContainer.innerHTML = "";
   buildCallActionButtons(data, actContainer, isCallReady);
 
-  // 手牌描画（自動理牌 ON/OFF 対応）
+  // 手牌描画（自動理牌 ON/OFF ＋ OFF時のドラッグ＆ドロップ任意挿入対応）
   const userHandEl = document.getElementById("match-user-hand");
   userHandEl.innerHTML = "";
+  userHandEl.classList.toggle("manual-sort-active", !state.autoSort && !state.isAnimating);
   const userHand = [...(data.players[0].hand || [])];
   const lastDrawnId = data.last_drawn_tile ? data.last_drawn_tile.id : null;
   const roundKey = `${data.match_id || ""}_${data.round_label || ""}_${data.honba || 0}`;
   if (state.manualHandRoundKey !== roundKey) {
     state.manualHandRoundKey = roundKey;
     state.manualHandOrder = userHand.map((t) => t.id);
+    state.lastAutoPlacedDrawKey = "";
   }
 
   let orderedHand;
@@ -1727,7 +1738,7 @@ function renderMatchView(animStepIdx = null) {
     }
     state.manualHandOrder = orderedHand.map((t) => t.id);
   } else {
-    // 自動理牌OFF: 現在の並び順を維持し、新規ツモ牌だけ右端に追加・切った牌は除外
+    // 自動理牌OFF: 現在の並び順を維持し、新規ツモ牌だけ初回に右端へ追加・ドラッグで動かした位置は保持する
     const byId = new Map(userHand.map((t) => [t.id, t]));
     const kept = [];
     for (const tid of state.manualHandOrder) {
@@ -1737,13 +1748,14 @@ function renderMatchView(animStepIdx = null) {
       }
     }
     const remaining = Array.from(byId.values()).filter((t) => !(state.isAnimating && t.id === lastDrawnId));
-    // lastDrawnId は必ず一番右端へ
     const nonDrawnNew = remaining.filter((t) => t.id !== lastDrawnId);
     const drawnNew = remaining.find((t) => t.id === lastDrawnId);
     orderedHand = [...kept, ...nonDrawnNew];
     if (drawnNew) orderedHand.push(drawnNew);
-    // すでに kept の中に lastDrawnId がいた場合も右端へ寄せる
-    if (!state.isAnimating && lastDrawnId !== null && orderedHand.some((t) => t.id === lastDrawnId)) {
+
+    const drawPlacementKey = !state.isAnimating && lastDrawnId !== null ? `${roundKey}_${data.turn_count}_${lastDrawnId}` : "";
+    if (drawPlacementKey && state.lastAutoPlacedDrawKey !== drawPlacementKey) {
+      state.lastAutoPlacedDrawKey = drawPlacementKey;
       const idxD = orderedHand.findIndex((t) => t.id === lastDrawnId);
       if (idxD >= 0 && idxD !== orderedHand.length - 1) {
         const [dObj] = orderedHand.splice(idxD, 1);
@@ -1762,7 +1774,11 @@ function renderMatchView(animStepIdx = null) {
   sortedHand.forEach((tile, idx) => {
     const key = `${tile.tile34}_${tile.aka ? 1 : 0}`;
     const cand = candByTile34[key] || candByTile34[tile.tile34];
-    const isTsumoTile = !state.isAnimating && lastDrawnId !== null && idx === sortedHand.length - 1;
+    const isTsumoTile =
+      !state.isAnimating &&
+      lastDrawnId !== null &&
+      idx === sortedHand.length - 1 &&
+      (state.autoSort || tile.id === lastDrawnId);
     const isBest =
       !state.isAnimating &&
       effectiveCoach &&
@@ -1796,8 +1812,12 @@ function renderMatchView(animStepIdx = null) {
       highlightBest: isBest && !userIsRiichi,
       onClick: tileClickHandler,
     });
+    el.dataset.handTileId = String(tile.id);
     if ((state.riichiArmed && !allowedRiichiSet.has(tile.id)) || (userIsRiichi && lastDrawnId !== null && tile.id !== lastDrawnId)) {
       el.style.opacity = "0.45";
+    }
+    if (!state.autoSort && !state.isAnimating) {
+      attachManualHandDrag(el, tile.id, userHandEl);
     }
     userHandEl.appendChild(el);
   });
@@ -1939,39 +1959,88 @@ function renderMatchView(animStepIdx = null) {
     }
 
     const allRevs = rr.reviews || [];
-    const blundersCnt = allRevs.filter((r) => r.severity === "blunder").length;
-    const avgLoss = allRevs.length > 0 ? (allRevs.reduce((acc, r) => acc + (r.ev_loss || 0), 0) / allRevs.length).toFixed(1) : "0.0";
-    const worstList = (rr.worst_plays && rr.worst_plays.length > 0) ? rr.worst_plays : allRevs.filter((r) => !r.is_match && r.ev_loss >= 25).slice(0, 3);
-    const meldMisses = (rr.meld_reviews || []).filter((m) => !m.is_match);
+    const rg = rr.round_grade || {
+      overall_score: data.ai_match_rate,
+      grade: data.ai_match_rate >= 85 ? "S" : data.ai_match_rate >= 70 ? "A" : "B",
+      grade_color: "#38bdf8",
+      comment: "",
+      discard_score: data.ai_match_rate,
+      meld_score: null,
+      exact_match_rate: data.ai_match_rate,
+      good_rate: data.ai_match_rate,
+      meld_match_rate: null,
+      total_decisions: allRevs.length,
+      discard_count: allRevs.length,
+      meld_count: (rr.meld_reviews || []).length,
+      blunders: allRevs.filter((r) => r.severity === "blunder").length,
+      avg_ev_loss: allRevs.length > 0 ? Number((allRevs.reduce((acc, r) => acc + (r.ev_loss || 0), 0) / allRevs.length).toFixed(1)) : 0.0,
+    };
+
+    const notableList =
+      rr.notable_mistakes && rr.notable_mistakes.length > 0
+        ? rr.notable_mistakes
+        : (rr.worst_plays || allRevs.filter((r) => !r.is_match && r.ev_loss >= 15).slice(0, 4)).map((x) => ({
+            ...x,
+            kind: x.kind || "discard",
+          }));
+    state.lastRoundMistakes = notableList;
+
+    const meldScoreChip =
+      rg.meld_count > 0 && rg.meld_score !== null
+        ? `<span class="rg-chip">鳴き評価 <strong>${rg.meld_score}点</strong> (一致 ${rg.meld_match_rate}% / ${rg.meld_count}回)</span>`
+        : `<span class="rg-chip">鳴き機会 <strong>なし</strong></span>`;
 
     let reviewHtml = `
-      <div style="margin-top:10px;">
-        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-          <strong>📝 局後AI振り返りレポート（全${allRevs.length}巡 ｜ 一致率 ${data.ai_match_rate}% ｜ 大悪手 ${blundersCnt}回 ｜ 平均EVロス ${avgLoss}）</strong>
-          <span class="sev-badge optimal">✓ 統合カルテ・牌譜履歴に自動保存済</span>
+      <div class="round-grade-card">
+        <div class="round-grade-top">
+          <div class="round-grade-badge" style="border-color:${rg.grade_color}; color:${rg.grade_color};">
+            <span class="rg-rank">${rg.grade}</span>
+            <span class="rg-score">${rg.overall_score}点</span>
+          </div>
+          <div class="round-grade-meta">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
+              <strong>📝 局後AI総合評価レポート（打牌${rg.discard_count}巡＋鳴き${rg.meld_count}回）</strong>
+              <span class="sev-badge optimal">✓ 統合カルテ保存済</span>
+            </div>
+            <div class="round-grade-chips">
+              <span class="rg-chip">打牌評価 <strong>${rg.discard_score}点</strong></span>
+              ${meldScoreChip}
+              <span class="rg-chip">最善一致 <strong>${rg.exact_match_rate}%</strong></span>
+              <span class="rg-chip">良手率 <strong>${rg.good_rate}%</strong></span>
+              <span class="rg-chip">平均EVロス <strong>-${rg.avg_ev_loss}</strong></span>
+              <span class="rg-chip">大悪手 <strong style="color:${rg.blunders > 0 ? "#fda4af" : "#6ee7b7"};">${rg.blunders}回</strong></span>
+            </div>
+            ${rg.comment ? `<div class="rg-comment">${rg.comment}</div>` : ""}
+          </div>
         </div>`;
 
-    if (worstList.length === 0) {
-      reviewHtml += `<p style="color:#6ee7b7; margin-top:6px;">✨ 素晴らしい内容です！大きな損失のある打牌ミスはありませんでした。</p>`;
+    if (notableList.length === 0) {
+      reviewHtml += `<p style="color:#6ee7b7; margin-top:8px; font-size:0.86rem;">✨ 素晴らしい内容です！大きな期待値ロスのある打牌・鳴きミスはありませんでした。</p>`;
     } else {
-      reviewHtml += `<div style="margin-top:8px; display:flex; flex-direction:column; gap:6px;">`;
-      worstList.forEach((d, idx) => {
+      reviewHtml += `
+        <div style="margin-top:8px; font-size:0.78rem; color:#fde68a;">👇 悪手・疑問手をタップすると、その瞬間の局面・手牌・全候補の評価値を再現表示します</div>
+        <div style="margin-top:6px; display:flex; flex-direction:column; gap:6px;">`;
+      notableList.forEach((d, idx) => {
         const sevLabel = d.severity === "blunder" ? "大悪手" : d.severity === "mistake" ? "疑問手" : "次点";
+        const isMeld = d.kind === "meld";
+        const summaryLine = isMeld
+          ? `<strong>${d.turn}巡目 [鳴き判断]:</strong> あなた <strong>[${d.user_action_label}]</strong> ➔ AI推奨 <strong>[${d.best_action_label}]</strong> (EVロス -${d.ev_loss})`
+          : `<strong>${d.turn}巡目 [打牌]:</strong> あなた <strong>[打${d.chosen_tile.name}]</strong> ➔ AI最善 <strong>[打${d.best_tile.name}]</strong> (EVロス -${d.ev_loss})`;
+        const reasonTxt = isMeld ? (d.reason || d.summary || "") : (d.diagnosis_reason || "");
         reviewHtml += `
-          <div style="background:rgba(0,0,0,0.3); border-left:3px solid ${d.severity === "blunder" ? "#f43f5e" : "#f59e0b"}; padding:7px 10px; border-radius:6px; font-size:0.84rem;">
-            <div>
-              <span class="sev-badge ${d.severity || "mistake"}">ワースト#${idx + 1} ${sevLabel}</span>
-              <span class="tag-badge">${d.mistake_label || "牌効率"}</span>
-              <strong>${d.turn}巡目:</strong> あなたの打牌 <strong>[${d.chosen_tile.name}]</strong> ➔ AI最推奨 <strong>[${d.best_tile.name}]</strong> (EVロス -${d.ev_loss})
+          <button type="button" class="mistake-review-card sev-border-${d.severity || "mistake"}" onclick="openMistakeReplayModal(${idx})">
+            <div class="mrc-top">
+              <div>
+                <span class="sev-badge ${d.severity || "mistake"}">#${idx + 1} ${sevLabel}</span>
+                <span class="tag-badge">${isMeld ? "鳴き判断" : d.mistake_label || "牌効率"}</span>
+                ${summaryLine}
+              </div>
+              <span class="mrc-open-pill">🔍 局面再現 ➔</span>
             </div>
-            <div style="color:#cbd5e1; margin-top:3px;">${d.diagnosis_reason || ""}</div>
-          </div>`;
+            ${reasonTxt ? `<div class="mrc-reason">${formatMarkdownBold(reasonTxt)}</div>` : ""}
+          </button>`;
       });
       reviewHtml += `</div>`;
-    }
-
-    if (meldMisses.length > 0) {
-      reviewHtml += `<div style="margin-top:8px; font-size:0.82rem; color:#fde68a;">📣 <strong>鳴き判断メモ:</strong> ${meldMisses.map((m) => `${m.turn}巡目 ${m.reason}`).join(" / ")}</div>`;
     }
     reviewHtml += `</div>`;
 
@@ -2032,6 +2101,376 @@ function renderMatchView(animStepIdx = null) {
     resCard.classList.add("hidden");
   }
 }
+
+// ==================== 手動理牌ドラッグ＆ドロップ並び替え（マウス＆タッチ両対応） ====================
+function attachManualHandDrag(wrapperEl, tileId, containerEl) {
+  wrapperEl.addEventListener("pointerdown", (downEv) => {
+    if (state.autoSort || state.isAnimating) return;
+    if (downEv.button !== undefined && downEv.button !== 0) return;
+
+    const startX = downEv.clientX;
+    const startY = downEv.clientY;
+    const pointerId = downEv.pointerId;
+    let isDragging = false;
+    let ghostEl = null;
+    let currentInsertIdx = -1;
+
+    const clearIndicators = () => {
+      containerEl.querySelectorAll(".tile-wrapper").forEach((w) => {
+        w.classList.remove("drop-insert-left", "drop-insert-right");
+      });
+    };
+
+    const computeInsertIndex = (clientX) => {
+      const items = Array.from(containerEl.querySelectorAll(".tile-wrapper"));
+      if (items.length === 0) return 0;
+      let idx = items.length;
+      for (let i = 0; i < items.length; i++) {
+        const rect = items[i].getBoundingClientRect();
+        const midX = rect.left + rect.width / 2;
+        if (clientX < midX) {
+          idx = i;
+          break;
+        }
+      }
+      clearIndicators();
+      if (idx < items.length) {
+        items[idx].classList.add("drop-insert-left");
+      } else {
+        items[items.length - 1].classList.add("drop-insert-right");
+      }
+      return idx;
+    };
+
+    const onMove = (moveEv) => {
+      if (moveEv.pointerId !== pointerId) return;
+      const dx = moveEv.clientX - startX;
+      const dy = moveEv.clientY - startY;
+      if (!isDragging) {
+        const threshold = moveEv.pointerType === "touch" ? 10 : 7;
+        if (Math.hypot(dx, dy) < threshold) return;
+        isDragging = true;
+        clearArmedTile();
+        state.suppressTileClickUntil = Date.now() + 450;
+        wrapperEl.classList.add("dragging-source");
+        try {
+          wrapperEl.setPointerCapture(pointerId);
+        } catch (_) {}
+
+        const tileNode = wrapperEl.querySelector(".mj-tile");
+        if (tileNode) {
+          const rect = tileNode.getBoundingClientRect();
+          ghostEl = tileNode.cloneNode(true);
+          ghostEl.className = "mj-tile drag-tile-ghost";
+          ghostEl.style.width = `${rect.width}px`;
+          ghostEl.style.height = `${rect.height}px`;
+          document.body.appendChild(ghostEl);
+        }
+      }
+
+      if (ghostEl) {
+        ghostEl.style.left = `${moveEv.clientX}px`;
+        ghostEl.style.top = `${moveEv.clientY - 12}px`;
+      }
+      currentInsertIdx = computeInsertIndex(moveEv.clientX);
+    };
+
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onEnd);
+      window.removeEventListener("pointercancel", onCancel);
+      wrapperEl.classList.remove("dragging-source");
+      clearIndicators();
+      if (ghostEl) {
+        ghostEl.remove();
+        ghostEl = null;
+      }
+    };
+
+    const onCancel = (ev) => {
+      if (ev.pointerId !== pointerId) return;
+      cleanup();
+    };
+
+    const onEnd = (upEv) => {
+      if (upEv.pointerId !== pointerId) return;
+      const wasDragging = isDragging;
+      const dropIdx = currentInsertIdx;
+      cleanup();
+
+      if (wasDragging && dropIdx >= 0) {
+        state.suppressTileClickUntil = Date.now() + 320;
+        const order = [...state.manualHandOrder];
+        const fromIdx = order.indexOf(tileId);
+        if (fromIdx >= 0) {
+          order.splice(fromIdx, 1);
+          let targetIdx = dropIdx;
+          if (fromIdx < targetIdx) targetIdx -= 1;
+          targetIdx = Math.max(0, Math.min(order.length, targetIdx));
+          if (targetIdx !== fromIdx) {
+            order.splice(targetIdx, 0, tileId);
+            state.manualHandOrder = order;
+            playSFX("tileTap");
+            renderMatchView(null);
+          }
+        }
+      }
+    };
+
+    window.addEventListener("pointermove", onMove, { passive: true });
+    window.addEventListener("pointerup", onEnd);
+    window.addEventListener("pointercancel", onCancel);
+  });
+}
+
+// ==================== 局後悪手・疑問手 局面再現モーダル ====================
+function closeMistakeReplayModal() {
+  const modal = document.getElementById("mistake-replay-modal");
+  const bg = document.getElementById("mistake-replay-backdrop");
+  if (modal) modal.classList.add("hidden");
+  if (bg) bg.classList.add("hidden");
+}
+
+window.openMistakeReplayModal = function (mistakeIdx) {
+  const item = (state.lastRoundMistakes || [])[mistakeIdx];
+  if (!item) return;
+
+  const modal = document.getElementById("mistake-replay-modal");
+  const bg = document.getElementById("mistake-replay-backdrop");
+  const titleEl = document.getElementById("mr-title");
+  const subEl = document.getElementById("mr-subtitle");
+  const bodyEl = document.getElementById("mr-body");
+  if (!modal || !bg || !bodyEl) return;
+
+  playSFX("uiClick");
+  const isMeld = item.kind === "meld";
+  const sevLabel = item.severity === "blunder" ? "大悪手" : item.severity === "mistake" ? "疑問手" : "次点";
+  titleEl.textContent = `🔍 ${item.round_label || ""} ${item.turn}巡目：${isMeld ? "鳴き判断" : "打牌"}の局面再現`;
+  subEl.textContent = `${sevLabel} ｜ ${isMeld ? "鳴き判断" : item.mistake_label || "牌効率"} ｜ EVロス -${item.ev_loss} ｜ 評価スコア ${item.score != null ? item.score + "点" : "-"}`;
+
+  // 1. ドラ表示＆状況ヘッダー
+  const doraNames = (item.dora_tiles || []).map((t) => t.name).join("・") || "-";
+  let html = `
+    <div class="mr-situation-bar">
+      <span><strong>${item.round_label || ""}</strong> ${item.turn}巡目（${item.seat_wind_name || ""}家）</span>
+      <span class="mr-dora-wrap">ドラ表示: <span id="mr-dora-inds" class="mini-tiles-row"></span> (ドラ: <strong>${doraNames}</strong>)</span>
+    </div>`;
+
+  // 2. あなたの行動 vs AI最善の比較バナー
+  if (isMeld) {
+    html += `
+      <div class="mr-compare-grid">
+        <div class="mr-compare-card chosen">
+          <div class="mr-comp-tag">あなたの判断</div>
+          <div class="mr-comp-main">${item.user_action_label}</div>
+          <div class="mr-comp-sub">AI評価確率: ${item.chosen_prob ?? "-"}% ｜ EVロス -${item.ev_loss}</div>
+        </div>
+        <div class="mr-compare-card best">
+          <div class="mr-comp-tag">AI最推奨</div>
+          <div class="mr-comp-main">${item.best_action_label}</div>
+          <div class="mr-comp-sub">AI推奨度: ${item.best_prob ?? "-"}%（対象牌: ${item.discard_tile ? item.discard_tile.name : "-"} / ${item.from_name || ""}）</div>
+        </div>
+      </div>`;
+  } else {
+    html += `
+      <div class="mr-compare-grid">
+        <div class="mr-compare-card chosen">
+          <div class="mr-comp-tag">あなたの打牌${item.chosen_riichi ? "（⚡立直）" : ""}</div>
+          <div class="mr-comp-main">打 ${item.chosen_tile.name}</div>
+          <div class="mr-comp-sub">AI推奨度: ${item.chosen_prob}% ｜ 受け入れ: ${item.chosen_ukeire}枚 ｜ EVロス -${item.ev_loss}</div>
+        </div>
+        <div class="mr-compare-card best">
+          <div class="mr-comp-tag">AI最善手</div>
+          <div class="mr-comp-main">打 ${item.best_tile.name}</div>
+          <div class="mr-comp-sub">AI推奨度: ${item.best_prob}% ｜ 受け入れ: ${item.best_ukeire}枚</div>
+        </div>
+      </div>`;
+  }
+
+  // 3. その瞬間の手牌・副露再現
+  html += `
+    <div class="mr-section">
+      <div class="mr-section-title">🖐️ その瞬間のあなたの手牌${isMeld && item.discard_tile ? `（他家の打牌：<strong>${item.discard_tile.name}</strong>）` : ""}</div>
+      <div class="mr-hand-row">
+        <div id="mr-hand-tiles" class="hand-tiles-container"></div>
+        <div id="mr-user-melds" class="melds-container"></div>
+      </div>
+    </div>`;
+
+  // 4. 4家の河・点数・リーチ状況スナップショット
+  html += `
+    <div class="mr-section">
+      <div class="mr-section-title">🀄 その瞬間の卓状況（4家の点数・河・副露）</div>
+      <div id="mr-rivers-grid" class="paifu-rivers-grid"></div>
+    </div>`;
+
+  // 5. 候補評価値テーブル
+  if (isMeld && item.meld_options && item.meld_options.length > 0) {
+    const rows = item.meld_options
+      .map((opt, idx) => {
+        const isBest = idx === 0;
+        const isUser = opt.label === item.user_action_label;
+        const evSign = opt.ev_diff > 0 ? `+${opt.ev_diff}` : `${opt.ev_diff}`;
+        return `
+          <tr class="${isBest ? "row-best" : isUser ? "row-user-choice" : ""}">
+            <td><strong>${isBest ? "★ " : ""}${opt.label}</strong>${isUser ? ' <span class="tag-badge" style="color:#fda4af;">選択</span>' : ""}</td>
+            <td>
+              <div class="prob-bar-inline">
+                <div class="prob-bar-track"><div class="prob-bar-fill" style="width:${Math.min(100, opt.ai_prob)}%"></div></div>
+                <span><strong>${opt.ai_prob}%</strong></span>
+              </div>
+            </td>
+            <td>EV ${evSign}</td>
+            <td>${opt.shanten_after === 0 ? "聴牌" : opt.shanten_after + "向聴"}</td>
+          </tr>`;
+      })
+      .join("");
+    html += `
+      <div class="mr-section">
+        <div class="mr-section-title">📊 鳴き候補 AI評価値一覧</div>
+        <div class="candidates-table-wrap">
+          <table class="candidates-table">
+            <thead><tr><th>選択肢</th><th>AI推奨度</th><th>EV差(スルー比)</th><th>鳴き後向聴</th></tr></thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
+      </div>`;
+  } else if (!isMeld && item.top_candidates && item.top_candidates.length > 0) {
+    const rows = item.top_candidates
+      .map((c) => {
+        const isBest = c.tile.tile34 === item.best_tile.tile34 && Boolean(c.tile.aka) === Boolean(item.best_tile.aka);
+        const isUser = c.tile.tile34 === item.chosen_tile.tile34 && Boolean(c.tile.aka) === Boolean(item.chosen_tile.aka);
+        return `
+          <tr class="${isBest ? "row-best" : isUser ? "row-user-choice" : ""}">
+            <td><strong>${c.tile.name}</strong>${isBest ? ' <span class="tag-badge" style="color:#6ee7b7;">最善</span>' : ""}${isUser ? ' <span class="tag-badge" style="color:#fda4af;">選択</span>' : ""}</td>
+            <td>
+              <div class="prob-bar-inline">
+                <div class="prob-bar-track"><div class="prob-bar-fill" style="width:${Math.min(100, c.ai_prob)}%"></div></div>
+                <span><strong>${c.ai_prob}%</strong></span>
+              </div>
+            </td>
+            <td>${c.shanten_after === 0 ? "聴牌" : c.shanten_after + "向聴"}</td>
+            <td>${c.ukeire_types}種${c.ukeire_count}枚</td>
+            <td>${c.shanten_after <= 1 ? c.good_shape_rate + "%" : "-"}</td>
+            <td>${c.safety ? `${c.safety.danger_pct}% (${c.safety.safety_tag})` : "-"}</td>
+          </tr>`;
+      })
+      .join("");
+    html += `
+      <div class="mr-section">
+        <div class="mr-section-title">📊 打牌候補 AI評価値一覧（上位候補）</div>
+        <div class="candidates-table-wrap">
+          <table class="candidates-table">
+            <thead><tr><th>打牌</th><th>AI推奨度</th><th>向聴</th><th>受け入れ</th><th>良形率</th><th>危険度</th></tr></thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
+      </div>`;
+  }
+
+  // 6. AI解説＆計算機展開ボタン
+  const commText = isMeld ? (item.summary || item.reason || "") : (item.diagnosis_reason || item.commentary || "");
+  html += `
+    <div class="mr-section">
+      <div class="ai-commentary-box" style="margin:0;">${formatMarkdownBold(commText)}${!isMeld && item.commentary && item.commentary !== commText ? `<div style="margin-top:6px; color:#cbd5e1; font-size:0.8rem;">${formatMarkdownBold(item.commentary)}</div>` : ""}</div>
+    </div>`;
+
+  if (!isMeld && item.hand_str) {
+    html += `
+      <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:8px;">
+        <button type="button" class="btn btn-secondary btn-xs" id="btn-mr-open-calc">📐 牌効率計算機でこの手牌を詳しく検証</button>
+      </div>`;
+  }
+
+  bodyEl.innerHTML = html;
+
+  // ドラ表示牌描画
+  const doraWrap = bodyEl.querySelector("#mr-dora-inds");
+  if (doraWrap) {
+    (item.dora_indicators || []).forEach((d) => {
+      doraWrap.appendChild(createTileElement(d, { small: true }));
+    });
+  }
+
+  // 手牌描画（あなたの選択＆AI最善をハイライト）
+  const handWrap = bodyEl.querySelector("#mr-hand-tiles");
+  if (handWrap) {
+    let highlightedChosenOnce = false;
+    let highlightedBestOnce = false;
+    (item.hand || []).forEach((t) => {
+      let isBestT = false;
+      let isChosenT = false;
+      if (!isMeld && item.best_tile && !highlightedBestOnce && t.tile34 === item.best_tile.tile34 && Boolean(t.aka) === Boolean(item.best_tile.aka)) {
+        isBestT = true;
+        highlightedBestOnce = true;
+      }
+      if (!isMeld && item.chosen_tile && !highlightedChosenOnce && t.tile34 === item.chosen_tile.tile34 && Boolean(t.aka) === Boolean(item.chosen_tile.aka)) {
+        isChosenT = true;
+        highlightedChosenOnce = true;
+      }
+      const el = createTileElement(t, {
+        highlightBest: isBestT,
+        highlightChosen: isChosenT,
+      });
+      if (isBestT || isChosenT) {
+        const badge = document.createElement("span");
+        badge.className = "mr-tile-tag " + (isBestT ? "best" : "chosen");
+        badge.textContent = isBestT ? "最善" : "選択";
+        el.appendChild(badge);
+      }
+      handWrap.appendChild(el);
+    });
+  }
+
+  // 自分の副露描画
+  const uMeldsWrap = bodyEl.querySelector("#mr-user-melds");
+  if (uMeldsWrap) {
+    (item.user_melds || []).forEach((m) => {
+      const grp = document.createElement("div");
+      grp.className = "meld-group";
+      (m.tiles || []).forEach((t) => grp.appendChild(createTileElement(t, { small: true })));
+      uMeldsWrap.appendChild(grp);
+    });
+  }
+
+  // 4家の河スナップショット描画
+  const riversGrid = bodyEl.querySelector("#mr-rivers-grid");
+  if (riversGrid) {
+    (item.opponents_snapshot || []).forEach((op) => {
+      const box = document.createElement("div");
+      box.className = "paifu-river-mini";
+      box.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center; font-size:0.74rem; gap:4px;">
+          <span><strong>${op.wind}</strong> ${op.name} ${op.is_riichi ? '<span class="riichi-pill">立直</span>' : ""}</span>
+          <span style="color:var(--accent-gold); font-family:Consolas,monospace;">${(op.score || 0).toLocaleString()}</span>
+        </div>
+        <div class="paifu-river-mini-tiles"></div>`;
+      const tilesDiv = box.querySelector(".paifu-river-mini-tiles");
+      (op.discards || []).forEach((dt) => {
+        tilesDiv.appendChild(createTileElement(dt, { small: true }));
+      });
+      if ((op.discards || []).length === 0) {
+        tilesDiv.innerHTML = `<span style="font-size:0.7rem; color:#64748b;">捨て牌なし</span>`;
+      }
+      riversGrid.appendChild(box);
+    });
+  }
+
+  const calcBtn = bodyEl.querySelector("#btn-mr-open-calc");
+  if (calcBtn) {
+    calcBtn.onclick = () => {
+      closeMistakeReplayModal();
+      switchTab("efficiency");
+      document.getElementById("input-custom-hand").value = item.hand_str;
+      const dCode = item.dora_indicators?.[0]?.code || "1m";
+      document.getElementById("input-custom-dora").value = dCode;
+      analyzeCustomHandString(item.hand_str, dCode);
+    };
+  }
+
+  bg.classList.remove("hidden");
+  modal.classList.remove("hidden");
+};
 
 // ==================== 牌譜検討＆外部AI牌譜エクスポートモーダル ====================
 async function openPaifuModal(matchId = "current") {
@@ -3975,6 +4414,12 @@ window.addEventListener("DOMContentLoaded", () => {
   if (btnClosePip) btnClosePip.addEventListener("click", closePlayerInfoPopup);
   const pipBg = document.getElementById("player-info-backdrop");
   if (pipBg) pipBg.addEventListener("click", closePlayerInfoPopup);
+
+  // 局後悪手・疑問手 局面再現モーダル閉じる操作
+  const btnCloseMr = document.getElementById("btn-close-mistake-replay");
+  if (btnCloseMr) btnCloseMr.addEventListener("click", closeMistakeReplayModal);
+  const mrBg = document.getElementById("mistake-replay-backdrop");
+  if (mrBg) mrBg.addEventListener("click", closeMistakeReplayModal);
 
   // 対戦AI選択＆ランダム配置
   [1, 2, 3].forEach((seat) => {

@@ -11,7 +11,7 @@
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <link rel="apple-touch-icon" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=20261216j" />
+  <link rel="stylesheet" href="./styles.css?v=20261216k" />
 </head>
 <body>
   <!-- アプリ内アップデート通知バナー（GitHub Pages / PWA用） -->
@@ -1068,10 +1068,23 @@
     <div id="pip-body" class="player-info-body"></div>
   </div>
 
-  <script src="./api_client.js?v=20261216j"></script>
-  <script src="./sound_engine.js?v=20261216j"></script>
-  <script src="./app.js?v=20261216j"></script>
-  <script src="./riichi_reading.js?v=20261216j"></script>
+  <!-- ==================== 悪手・疑問手 局面再現モーダル ==================== -->
+  <div id="mistake-replay-backdrop" class="mistake-replay-backdrop hidden"></div>
+  <div id="mistake-replay-modal" class="mistake-replay-modal hidden" role="dialog" aria-modal="true">
+    <div class="mistake-replay-header">
+      <div>
+        <h3 id="mr-title" style="margin:0; color:#fde047;">🔍 局面再現 ＆ AI評価詳細</h3>
+        <div id="mr-subtitle" class="subtitle" style="margin-top:2px;"></div>
+      </div>
+      <button type="button" id="btn-close-mistake-replay" class="btn btn-outline btn-xs">✕ 閉じる</button>
+    </div>
+    <div id="mr-body" class="mistake-replay-body"></div>
+  </div>
+
+  <script src="./api_client.js?v=20261216k"></script>
+  <script src="./sound_engine.js?v=20261216k"></script>
+  <script src="./app.js?v=20261216k"></script>
+  <script src="./riichi_reading.js?v=20261216k"></script>
 </body>
 </html>
 
