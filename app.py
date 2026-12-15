@@ -116,6 +116,13 @@ class GameOpponentsRequest(BaseModel):
     styles: Optional[List[str]] = None  # [seat1, seat2, seat3]
 
 
+class GameRulesRequest(BaseModel):
+    yakuman_mode: Optional[bool] = None
+    hakoshita: Optional[bool] = None
+    double_yakuman_suuankou_daisuushii: Optional[bool] = None
+    double_yakuman_furiten_13_chuuren: Optional[bool] = None
+
+
 class GameDiscardRequest(BaseModel):
     tile_id: int
     declare_riichi: bool = False
@@ -354,12 +361,24 @@ def api_game_new_round(
     match_mode: Optional[str] = None,
     starting_wind: Optional[str] = None,
     rule_profile: Optional[str] = None,
+    yakuman_mode: Optional[bool] = None,
 ):
     return game_session.start_new_round(
         reset_match=reset_match,
         match_mode=match_mode,
         starting_wind=starting_wind,
         rule_profile=rule_profile,
+        yakuman_mode=yakuman_mode,
+    )
+
+
+@app.post("/api/game/rules")
+def api_game_rules(req: GameRulesRequest):
+    return game_session.set_match_rules(
+        yakuman_mode=req.yakuman_mode,
+        hakoshita=req.hakoshita,
+        double_yakuman_suuankou_daisuushii=req.double_yakuman_suuankou_daisuushii,
+        double_yakuman_furiten_13_chuuren=req.double_yakuman_furiten_13_chuuren,
     )
 
 

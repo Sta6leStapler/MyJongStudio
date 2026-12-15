@@ -412,11 +412,24 @@ def _dispatch(
         match_mode = _q_one(qs, "match_mode", None)
         starting_wind = _q_one(qs, "starting_wind", None)
         rule_profile = _q_one(qs, "rule_profile", None)
+        ym_raw = _q_one(qs, "yakuman_mode", None)
+        yakuman_mode = _parse_bool(ym_raw, False) if ym_raw is not None else None
         data = game_session.start_new_round(
             reset_match=reset_match,
             match_mode=match_mode,
             starting_wind=starting_wind,
             rule_profile=rule_profile,
+            yakuman_mode=yakuman_mode,
+        )
+        return 200, "application/json; charset=utf-8", json.dumps(data, ensure_ascii=False)
+
+    if m == "POST" and path == "/api/game/rules":
+        req = _parse_json_body(body_text)
+        data = game_session.set_match_rules(
+            yakuman_mode=req.get("yakuman_mode"),
+            hakoshita=req.get("hakoshita"),
+            double_yakuman_suuankou_daisuushii=req.get("double_yakuman_suuankou_daisuushii"),
+            double_yakuman_furiten_13_chuuren=req.get("double_yakuman_furiten_13_chuuren"),
         )
         return 200, "application/json; charset=utf-8", json.dumps(data, ensure_ascii=False)
 

@@ -2,7 +2,7 @@ import random
 import time
 import uuid
 from datetime import datetime
-from typing import List, Dict, Optional, Any
+from typing import List, Dict, Optional, Any, Tuple
 from mahjong.meld import Meld
 from backend.tiles import (
     is_aka,
@@ -98,6 +98,13 @@ class LocalMatchGame:
         self._sync_player_names_from_styles()
         self.step_events: List[Dict[str, Any]] = []
         self.blind_mode: bool = False
+        self.yakuman_mode: bool = False  # 戦績反映なしのドパガキ向け役満配牌モード
+        self.yakuman_target_label: str = ""
+        self.rule_options: Dict[str, bool] = {
+            "hakoshita": False,                        # 箱下あり（マイナス点でもトビ終了せず続行）
+            "double_yakuman_suuankou_daisuushii": True,  # 四暗刻単騎・大四喜をダブル役満扱い
+            "double_yakuman_furiten_13_chuuren": True,   # フリテン国士13面・フリテン純正九蓮をダブル役満扱い
+        }
         self.match_ended: bool = False
         self.match_summary: Optional[Dict[str, Any]] = None
         self.match_id: str = ""
@@ -154,6 +161,193 @@ class LocalMatchGame:
         self.rule_profile = normalize_rule_profile(rule_profile)
         return self.get_public_state()
 
+    def set_match_rules(
+        self,
+        yakuman_mode: Optional[bool] = None,
+        hakoshita: Optional[bool] = None,
+        double_yakuman_suuankou_daisuushii: Optional[bool] = None,
+        double_yakuman_furiten_13_chuuren: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        if yakuman_mode is not None:
+            self.yakuman_mode = bool(yakuman_mode)
+        if hakoshita is not None:
+            self.rule_options["hakoshita"] = bool(hakoshita)
+        if double_yakuman_suuankou_daisuushii is not None:
+            self.rule_options["double_yakuman_suuankou_daisuushii"] = bool(double_yakuman_suuankou_daisuushii)
+        if double_yakuman_furiten_13_chuuren is not None:
+            self.rule_options["double_yakuman_furiten_13_chuuren"] = bool(double_yakuman_furiten_13_chuuren)
+        return self.get_public_state()
+
+    def _deal_yakuman_haipai_for_user(self, deck: List[int], dora_ind136: int) -> Tuple[List[int], List[int], str]:
+        """
+        ドパガキ向け役満配牌リセマラ処理：
+        実在の136枚山（deck）から重複ゼロで、役満12種のいずれかまたは数え役満を
+        非常に目指しやすい13枚配牌をプレイヤー（seat 0）へ構築し、(user_hand13, remaining_deck, target_label) を返す。
+        """
+        pool = list(deck)
+
+        def pull_t34(t34: int, count: int) -> List[int]:
+            taken: List[int] = []
+            for tid in list(pool):
+                if tid // 4 == t34:
+                    pool.remove(tid)
+                    taken.append(tid)
+                    if len(taken) >= count:
+                        break
+            return taken
+
+        def pull_specific(tids: List[int]) -> List[int]:
+            taken: List[int] = []
+            for tid in tids:
+                if tid in pool:
+                    pool.remove(tid)
+                    taken.append(tid)
+            return taken
+
+        targets = [
+            "国士無双",
+            "四暗刻",
+            "大三元",
+            "小四喜",
+            "大四喜",
+            "字一色",
+            "清老頭",
+            "緑一色",
+            "九蓮宝燈",
+            "四槓子",
+            "天和・地和チャンス",
+            "数え役満（ドラ爆）",
+        ]
+        target = random.choice(targets)
+        hand: List[int] = []
+
+        if target == "国士無双":
+            yaochu = [0, 8, 9, 17, 18, 26, 27, 28, 29, 30, 31, 32, 33]
+            chosen = random.sample(yaochu, random.choice([10, 11]))
+            for t in chosen:
+                hand.extend(pull_t34(t, 1))
+            # 1〜2枚はランダム対子化（13面待ちも通常国士も狙える）
+            if len(hand) < 12 and random.random() < 0.45:
+                hand.extend(pull_t34(random.choice(chosen), 1))
+
+        elif target == "四暗刻":
+            tiles_all = list(range(34))
+            random.shuffle(tiles_all)
+            # 暗刻2〜3組＋対子2組
+            trip_cnt = random.choice([2, 3])
+            for t in tiles_all[:trip_cnt]:
+                hand.extend(pull_t34(t, 3))
+            for t in tiles_all[trip_cnt:trip_cnt + 2]:
+                if len(hand) + 2 <= 13:
+                    hand.extend(pull_t34(t, 2))
+
+        elif target == "大三元":
+            dragons = [31, 32, 33]
+            random.shuffle(dragons)
+            # 2種は刻子または対子、残りも対子〜刻子（合計7〜8枚）
+            counts = random.choice([[3, 3, 2], [3, 2, 2], [3, 3, 1]])
+            for t, cnt in zip(dragons, counts):
+                hand.extend(pull_t34(t, cnt))
+            # 残りは良形ターツ
+            s = random.choice([0, 9, 18])
+            st = random.randint(1, 5)
+            for off in (0, 1, 2):
+                if len(hand) < 12:
+                    hand.extend(pull_t34(s + st + off, 1))
+
+        elif target == "小四喜":
+            winds = [27, 28, 29, 30]
+            random.shuffle(winds)
+            counts = random.choice([[3, 3, 2, 1], [3, 2, 2, 2], [3, 2, 2, 1]])
+            for t, cnt in zip(winds, counts):
+                hand.extend(pull_t34(t, cnt))
+
+        elif target == "大四喜":
+            winds = [27, 28, 29, 30]
+            random.shuffle(winds)
+            counts = random.choice([[3, 3, 2, 2], [3, 2, 2, 2], [3, 3, 3, 1]])
+            for t, cnt in zip(winds, counts):
+                hand.extend(pull_t34(t, cnt))
+
+        elif target == "字一色":
+            honors = [27, 28, 29, 30, 31, 32, 33]
+            random.shuffle(honors)
+            for t in honors[:2]:
+                hand.extend(pull_t34(t, 3))
+            for t in honors[2:4]:
+                hand.extend(pull_t34(t, 2))
+            hand.extend(pull_t34(honors[4], 1))
+
+        elif target == "清老頭":
+            terms = [0, 8, 9, 17, 18, 26]
+            random.shuffle(terms)
+            for t in terms[:2]:
+                hand.extend(pull_t34(t, 3))
+            for t in terms[2:4]:
+                hand.extend(pull_t34(t, 2))
+            hand.extend(pull_t34(terms[4], 1))
+
+        elif target == "緑一色":
+            greens = [19, 20, 21, 23, 25, 32]  # 2s, 3s, 4s, 6s, 8s, 發
+            random.shuffle(greens)
+            hand.extend(pull_t34(32, random.choice([2, 3])))
+            for t in [19, 20, 21]:
+                hand.extend(pull_t34(t, 2))
+            for t in [23, 25]:
+                if len(hand) + 2 <= 12:
+                    hand.extend(pull_t34(t, random.choice([1, 2])))
+
+        elif target == "九蓮宝燈":
+            base = random.choice([0, 9, 18])
+            # 1と9を厚く＋2〜8を幅広く10〜11枚
+            hand.extend(pull_t34(base + 0, random.choice([2, 3])))
+            hand.extend(pull_t34(base + 8, random.choice([2, 3])))
+            mids = list(range(1, 8))
+            random.shuffle(mids)
+            for m in mids[:6]:
+                if len(hand) < 11:
+                    hand.extend(pull_t34(base + m, 1))
+
+        elif target == "四槓子":
+            tiles_all = list(range(34))
+            random.shuffle(tiles_all)
+            # 3〜4枚持ちの刻子・槓子種を3組＋対子
+            hand.extend(pull_t34(tiles_all[0], 4))
+            hand.extend(pull_t34(tiles_all[1], 3))
+            hand.extend(pull_t34(tiles_all[2], 3))
+            hand.extend(pull_t34(tiles_all[3], 2))
+
+        elif target == "天和・地和チャンス":
+            # 1シャンテン（3面子＋良形1ターツ＋雀頭候補）の超高速メンゼン手
+            suits = [0, 9, 18]
+            random.shuffle(suits)
+            for s in suits[:3]:
+                st = random.randint(1, 5)
+                for off in (0, 1, 2):
+                    hand.extend(pull_t34(s + st + off, 1))
+            pair_t = random.choice([suits[0] + 4, suits[1] + 4, 31, 32, 33])
+            hand.extend(pull_t34(pair_t, 2))
+
+        else:
+            # 数え役満（ドラ爆）：ドラ表示牌のドラ3〜4枚＋赤ドラ3枚＋同色ホンイツ/清一色パーツ
+            dora_t34 = get_dora_tile34(dora_ind136 // 4)
+            hand.extend(pull_t34(dora_t34, 3))
+            # 赤5m(16), 赤5p(52), 赤5s(88) を可能な限り引き込む
+            hand.extend(pull_specific([16, 52, 88]))
+            suit_base = (dora_t34 // 9) * 9 if dora_t34 < 27 else random.choice([0, 9, 18])
+            cands = [suit_base + i for i in range(1, 8)]
+            random.shuffle(cands)
+            for t in cands:
+                if len(hand) < 11:
+                    hand.extend(pull_t34(t, 1))
+
+        # 足りない分を山からランダム補充してちょうど13枚にする
+        random.shuffle(pool)
+        while len(hand) < 13 and pool:
+            hand.append(pool.pop(0))
+
+        return sorted(hand[:13]), pool, target
+
     def _max_kyoku(self) -> int:
         return 4 if self.match_mode == "tonpu" else 8
 
@@ -186,6 +380,7 @@ class LocalMatchGame:
         match_mode: Optional[str] = None,
         starting_wind: Optional[str] = None,
         rule_profile: Optional[str] = None,
+        yakuman_mode: Optional[bool] = None,
     ) -> Dict[str, Any]:
         if match_mode in ("tonpu", "hanchan"):
             self.match_mode = match_mode
@@ -193,6 +388,8 @@ class LocalMatchGame:
             self.starting_wind_setting = starting_wind
         if rule_profile in ("last_avoid", "top_prize"):
             self.rule_profile = rule_profile
+        if yakuman_mode is not None:
+            self.yakuman_mode = bool(yakuman_mode)
 
         if reset_match or self.match_ended:
             self.initial_dealer_seat = self._resolve_initial_dealer(self.starting_wind_setting)
@@ -225,9 +422,20 @@ class LocalMatchGame:
         self.live_wall = deck[14:]
 
         self.hands: List[List[int]] = [[], [], [], []]
-        for p in range(4):
-            self.hands[p] = sorted(self.live_wall[:13])
-            self.live_wall = self.live_wall[13:]
+        if self.yakuman_mode:
+            # ドパガキ向け役満配牌リセマラ（実山から重複ゼロで高ポテンシャル配牌を配る）
+            u_hand, rem_wall, y_label = self._deal_yakuman_haipai_for_user(self.live_wall, self.dora_indicators[0])
+            self.hands[0] = u_hand
+            self.live_wall = rem_wall
+            self.yakuman_target_label = y_label
+            for p in (1, 2, 3):
+                self.hands[p] = sorted(self.live_wall[:13])
+                self.live_wall = self.live_wall[13:]
+        else:
+            self.yakuman_target_label = ""
+            for p in range(4):
+                self.hands[p] = sorted(self.live_wall[:13])
+                self.live_wall = self.live_wall[13:]
 
         self.discards: List[List[Dict]] = [[], [], [], []]
         self.melds: List[List[Dict]] = [[], [], [], []]
@@ -338,14 +546,21 @@ class LocalMatchGame:
         if calculate_shanten(c34, melds_cnt) != -1:
             return None
 
-        if not is_tsumo:
-            if self.furiten_temp[seat]:
-                return None
-            hand13_c34 = tiles136_to_counts34(self.hands[seat])
+        # フリテン判定（ツモ時にも13面待ち国士・純正九蓮のダブル役満ルール判定に使用）
+        is_furiten = False
+        hand13_for_wait = list(self.hands[seat])
+        if is_tsumo and win_tile136 in hand13_for_wait:
+            hand13_for_wait.remove(win_tile136)
+        if len(hand13_for_wait) % 3 == 1:
+            hand13_c34 = tiles136_to_counts34(hand13_for_wait)
             uk = get_ukeire_for_13_tiles(hand13_c34, melds_count=melds_cnt)
             waiting_t34s = {u["tile34"] for u in uk["tiles"]}
             my_discard_t34s = {d["tile"]["tile34"] for d in self.discards[seat]}
             if waiting_t34s & my_discard_t34s:
+                is_furiten = True
+
+        if not is_tsumo:
+            if self.furiten_temp[seat] or is_furiten:
                 return None
 
         melds_obj = self._build_mahjong_melds(seat)
@@ -368,6 +583,9 @@ class LocalMatchGame:
             is_ippatsu=False,
             player_wind=self._get_seat_wind(seat),
             round_wind=self.round_wind,
+            is_furiten=is_furiten,
+            double_yakuman_suuankou_daisuushii=self.rule_options.get("double_yakuman_suuankou_daisuushii", True),
+            double_yakuman_furiten_13_chuuren=self.rule_options.get("double_yakuman_furiten_13_chuuren", True),
         )
         if res.get("valid") and res.get("han", 0) >= 1:
             return res
@@ -1276,7 +1494,8 @@ class LocalMatchGame:
         """局終了後の連荘・次局進行・東風戦/半荘戦の終局判定＆牌譜保存を行う"""
         max_k = self._max_kyoku()
         is_all_last = (self.kyoku_index == max_k - 1)
-        someone_busted = any(s < 0 for s in self.scores)
+        # 箱下ありのときは 0 点未満でもトビ終了せず続行する
+        someone_busted = (not self.rule_options.get("hakoshita", False)) and any(s < 0 for s in self.scores)
 
         # オーラス親のアガリ止め / テンパイ止め（単独トップかつ30000点以上）
         dealer_score = self.scores[self.dealer_seat]
@@ -1482,18 +1701,19 @@ class LocalMatchGame:
 
         if not self._round_recorded:
             self._round_recorded = True
-            record_match_round(
-                round_label=current_round_label,
-                result_type="tsumo" if is_tsumo else "ron",
-                user_won=(winner_seat == 0),
-                user_dealt_in=(loser_seat == 0),
-                user_riichi=self.is_riichi[0],
-                user_melded=(len(self.melds[0]) > 0),
-                win_points=total_pts if winner_seat == 0 else 0,
-                reviews=self.user_turn_reviews,
-                meld_reviews=self.user_meld_reviews,
-                blind_mode=self.blind_mode,
-            )
+            if not self.yakuman_mode:
+                record_match_round(
+                    round_label=current_round_label,
+                    result_type="tsumo" if is_tsumo else "ron",
+                    user_won=(winner_seat == 0),
+                    user_dealt_in=(loser_seat == 0),
+                    user_riichi=self.is_riichi[0],
+                    user_melded=(len(self.melds[0]) > 0),
+                    win_points=total_pts if winner_seat == 0 else 0,
+                    reviews=self.user_turn_reviews,
+                    meld_reviews=self.user_meld_reviews,
+                    blind_mode=self.blind_mode,
+                )
 
         self.round_result = {
             "type": "tsumo" if is_tsumo else "ron",
@@ -1574,18 +1794,19 @@ class LocalMatchGame:
 
         if not self._round_recorded:
             self._round_recorded = True
-            record_match_round(
-                round_label=current_round_label,
-                result_type="draw",
-                user_won=False,
-                user_dealt_in=False,
-                user_riichi=self.is_riichi[0],
-                user_melded=(len(self.melds[0]) > 0),
-                win_points=0,
-                reviews=self.user_turn_reviews,
-                meld_reviews=self.user_meld_reviews,
-                blind_mode=self.blind_mode,
-            )
+            if not self.yakuman_mode:
+                record_match_round(
+                    round_label=current_round_label,
+                    result_type="draw",
+                    user_won=False,
+                    user_dealt_in=False,
+                    user_riichi=self.is_riichi[0],
+                    user_melded=(len(self.melds[0]) > 0),
+                    win_points=0,
+                    reviews=self.user_turn_reviews,
+                    meld_reviews=self.user_meld_reviews,
+                    blind_mode=self.blind_mode,
+                )
 
         self.action_logs.append(f"🌊 流局（荒牌平局） - 聴牌: {len(tenpai_seats)}名")
         self.round_result = {
@@ -1756,6 +1977,9 @@ class LocalMatchGame:
             "round_result": self.round_result,
             "ai_match_rate": ai_match_rate,
             "blind_mode": self.blind_mode,
+            "yakuman_mode": self.yakuman_mode,
+            "yakuman_target_label": self.yakuman_target_label,
+            "rule_options": dict(self.rule_options),
             "action_logs": self.action_logs[-18:],
             "step_events": self.step_events,
         }

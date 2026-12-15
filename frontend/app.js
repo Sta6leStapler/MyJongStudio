@@ -50,6 +50,13 @@ const state = {
   lastAutoPlacedDrawKey: "",
   suppressTileClickUntil: 0,
   lastRoundMistakes: [],
+  // ドパガキ向け役満配牌モード＆詳細ルール
+  yakumanMode: false,
+  ruleOptions: {
+    hakoshita: localStorage.getItem("janshin_rule_hakoshita") === "true",
+    double_yakuman_suuankou_daisuushii: localStorage.getItem("janshin_rule_dy_suuankou") !== "false",
+    double_yakuman_furiten_13_chuuren: localStorage.getItem("janshin_rule_dy_furiten") !== "false",
+  },
 };
 
 function clearAutoActionTimer() {
@@ -155,8 +162,9 @@ function isMobileUIActive() {
 }
 
 function getMobileLayoutProfile() {
-  const vw = window.visualViewport ? window.visualViewport.width : window.innerWidth;
-  const vh = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+  // ズーム中の visualViewport 値に引っ張られないよう、レイアウトビューポート寸法を使用する
+  const vw = document.documentElement.clientWidth || window.innerWidth;
+  const vh = window.innerHeight;
   const ar = vw / Math.max(1, vh);
   if (ar >= 1.28) return { mode: "landscape", vw, vh, ar };
   if (ar >= 0.82) return { mode: "square", vw, vh, ar };
@@ -222,8 +230,8 @@ function fitMobileMatchBoard() {
     const navW = 50;
     const sideW = Math.round(Math.max(82, Math.min(118, vw * 0.125)));
     document.documentElement.style.setProperty("--m-side-seat-w", `${sideW}px`);
-    const availHandW = Math.max(240, vw - navW - 28);
-    const tileW = Math.max(19, Math.min(29, Math.floor((availHandW - 110) / 14)));
+    const availHandW = Math.max(240, vw - navW - 24);
+    const tileW = Math.max(20, Math.min(30, Math.floor((availHandW - 32) / 14)));
     const tileH = Math.round(tileW * 1.36);
     document.documentElement.style.setProperty("--m-tile-w", `${tileW}px`);
     document.documentElement.style.setProperty("--m-tile-h", `${tileH}px`);
@@ -239,8 +247,8 @@ function fitMobileMatchBoard() {
     NAT_H = 522;
     const sideW = Math.round(Math.max(88, Math.min(130, vw * 0.145)));
     document.documentElement.style.setProperty("--m-side-seat-w", `${sideW}px`);
-    const availHandW = Math.max(260, vw - 28);
-    const tileW = Math.max(22, Math.min(36, Math.floor((availHandW - 80) / 14)));
+    const availHandW = Math.max(260, vw - 24);
+    const tileW = Math.max(22, Math.min(36, Math.floor((availHandW - 30) / 14)));
     const tileH = Math.round(tileW * 1.4);
     document.documentElement.style.setProperty("--m-tile-w", `${tileW}px`);
     document.documentElement.style.setProperty("--m-tile-h", `${tileH}px`);
@@ -251,11 +259,11 @@ function fitMobileMatchBoard() {
     availW = Math.max(220, vw - sideW * 2 - 26);
     availH = Math.max(190, vh - fixedChromeH);
   } else {
-    // 縦長スマホ (9:16 〜 9:21)
+    // 縦長スマホ (9:16 〜 9:21): 副露を盤面右下に移したため手牌は画面全幅を使用可能
     NAT_W = 522;
     NAT_H = 522;
     const availHandW = Math.max(260, vw - 22);
-    const tileW = Math.max(18, Math.min(30, Math.floor((availHandW - 26) / 14)));
+    const tileW = Math.max(19, Math.min(30, Math.floor((availHandW - 26) / 14)));
     const tileH = Math.round(tileW * 1.4);
     document.documentElement.style.setProperty("--m-tile-w", `${tileW}px`);
     document.documentElement.style.setProperty("--m-tile-h", `${tileH}px`);
@@ -336,7 +344,7 @@ function applyUIMode(newMode = null, save = false) {
     if (state.uiMode === "desktop" && window.screen && window.screen.width <= 1024) {
       viewportMeta.setAttribute("content", "width=1180, viewport-fit=cover");
     } else {
-      viewportMeta.setAttribute("content", "width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover");
+      viewportMeta.setAttribute("content", "width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover");
     }
   }
 
@@ -1121,6 +1129,7 @@ async function startNewRound(resetMatch = false) {
   const params = new URLSearchParams();
   params.set("reset_match", resetMatch ? "true" : "false");
   params.set("rule_profile", state.ruleProfile);
+  params.set("yakuman_mode", state.yakumanMode ? "true" : "false");
   if (resetMatch) {
     const modeEl = document.getElementById("select-match-mode");
     const windEl = document.getElementById("select-starting-wind");
@@ -1437,6 +1446,71 @@ function buildCallActionButtons(data, containerEl, isCallReady = false) {
   }
 }
 
+function syncMatchRulesUI() {
+  const btnDesk = document.getElementById("btn-toggle-yakuman-mode");
+  if (btnDesk) {
+    btnDesk.classList.toggle("active-yakuman", state.yakumanMode);
+    btnDesk.textContent = state.yakumanMode ? "🎰 役満配牌モード: ON (戦績外)" : "🎰 役満配牌モード: OFF";
+  }
+  const btnMob = document.getElementById("btn-mob-yakuman");
+  if (btnMob) {
+    btnMob.classList.toggle("active-yakuman", state.yakumanMode);
+    btnMob.textContent = state.yakumanMode ? "🎰 役満ON" : "🎰 役満";
+  }
+  const chkHako = document.getElementById("toggle-rule-hakoshita");
+  if (chkHako) chkHako.checked = Boolean(state.ruleOptions.hakoshita);
+  const chkDySuu = document.getElementById("toggle-rule-dy-suuankou");
+  if (chkDySuu) chkDySuu.checked = Boolean(state.ruleOptions.double_yakuman_suuankou_daisuushii);
+  const chkDyFur = document.getElementById("toggle-rule-dy-furiten");
+  if (chkDyFur) chkDyFur.checked = Boolean(state.ruleOptions.double_yakuman_furiten_13_chuuren);
+}
+
+async function syncMatchRulesToBackend(partial = null) {
+  if (partial) {
+    if (typeof partial.yakuman_mode === "boolean") state.yakumanMode = partial.yakuman_mode;
+    if (typeof partial.hakoshita === "boolean") {
+      state.ruleOptions.hakoshita = partial.hakoshita;
+      localStorage.setItem("janshin_rule_hakoshita", partial.hakoshita ? "true" : "false");
+    }
+    if (typeof partial.double_yakuman_suuankou_daisuushii === "boolean") {
+      state.ruleOptions.double_yakuman_suuankou_daisuushii = partial.double_yakuman_suuankou_daisuushii;
+      localStorage.setItem("janshin_rule_dy_suuankou", partial.double_yakuman_suuankou_daisuushii ? "true" : "false");
+    }
+    if (typeof partial.double_yakuman_furiten_13_chuuren === "boolean") {
+      state.ruleOptions.double_yakuman_furiten_13_chuuren = partial.double_yakuman_furiten_13_chuuren;
+      localStorage.setItem("janshin_rule_dy_furiten", partial.double_yakuman_furiten_13_chuuren ? "true" : "false");
+    }
+  }
+  syncMatchRulesUI();
+  try {
+    const res = await fetch("/api/game/rules", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        yakuman_mode: state.yakumanMode,
+        hakoshita: state.ruleOptions.hakoshita,
+        double_yakuman_suuankou_daisuushii: state.ruleOptions.double_yakuman_suuankou_daisuushii,
+        double_yakuman_furiten_13_chuuren: state.ruleOptions.double_yakuman_furiten_13_chuuren,
+      }),
+    });
+    if (res.ok && state.matchData && !state.isAnimating) {
+      const updated = await res.json();
+      updated.step_events = [];
+      state.matchData = updated;
+      renderMatchView(null);
+    }
+  } catch (_) {}
+}
+
+async function toggleYakumanHaipaiMode() {
+  state.yakumanMode = !state.yakumanMode;
+  playSFX(state.yakumanMode ? "riichi" : "uiClick");
+  syncMatchRulesUI();
+  await syncMatchRulesToBackend({ yakuman_mode: state.yakumanMode });
+  // モード切替と同時に新規対局（役満配牌リセマラ or 通常配牌）を開始
+  await startNewRound(true);
+}
+
 async function updateAiOpponents(mode = null, styles = null) {
   try {
     const res = await fetch("/api/game/opponents", {
@@ -1578,6 +1652,22 @@ function renderMatchView(animStepIdx = null) {
 
   const modePillEl = document.getElementById("match-mode-pill");
   if (modePillEl) modePillEl.textContent = data.match_mode_label || "東風戦";
+  const yakumanPillEl = document.getElementById("match-yakuman-pill");
+  if (yakumanPillEl) {
+    const isYm = Boolean(data.yakuman_mode);
+    yakumanPillEl.classList.toggle("hidden", !isYm);
+    yakumanPillEl.textContent = isYm ? "🎰 役満配牌" : "";
+    yakumanPillEl.title = isYm
+      ? `ドパガキ向け役満配牌モード（戦績対象外）${data.yakuman_target_label ? " / 狙い目: " + data.yakuman_target_label : ""}`
+      : "";
+  }
+  if (typeof data.yakuman_mode === "boolean") {
+    state.yakumanMode = data.yakuman_mode;
+  }
+  if (data.rule_options) {
+    state.ruleOptions = { ...state.ruleOptions, ...data.rule_options };
+  }
+  syncMatchRulesUI();
   const modeSelEl = document.getElementById("select-match-mode");
   if (modeSelEl && document.activeElement !== modeSelEl && data.match_mode) {
     modeSelEl.value = data.match_mode;
@@ -2126,7 +2216,9 @@ function renderMatchView(animStepIdx = null) {
           <div class="round-grade-meta">
             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
               <strong>📝 局後AI総合評価レポート（打牌${rg.discard_count}巡＋鳴き${rg.meld_count}回）</strong>
-              <span class="sev-badge optimal">✓ 統合カルテ保存済</span>
+              ${data.yakuman_mode
+                ? '<span class="yakuman-mode-pill">🎰 役満配牌モード（戦績対象外）</span>'
+                : '<span class="sev-badge optimal">✓ 統合カルテ保存済</span>'}
             </div>
             <div class="round-grade-chips">
               <span class="rg-chip">打牌評価 <strong>${rg.discard_score}点</strong></span>
@@ -2390,21 +2482,29 @@ window.openMistakeReplayModal = function (mistakeIdx) {
       ${op.is_riichi ? '<span class="riichi-pill">立直</span>' : ""}
     </div>`;
 
-  // 1. 対局画面と同じ実戦4方向ミニ麻雀卓レイアウト（4家の河・副露・中央ドラ表示牌・自家の手牌＆副露）
+  // 1. 対局画面と同じ実戦4方向ミニ麻雀卓レイアウト（4家の河・盤面四隅の副露・中央ドラ表示牌・自家の手牌）
   let html = `
     <div class="mr-mini-board">
-      <!-- 対家 (上) -->
-      <div class="mr-board-seat mr-board-top">
-        ${seatMiniHeader(p2)}
-        <div class="mr-seat-melds" id="mr-melds-2"></div>
-        <div class="mr-river-box" id="mr-river-2"></div>
+      <!-- 上段：左上(対家副露) ｜ 上(対家ヘッダ＆河) ｜ 右上(下家副露) -->
+      <div class="mr-board-row-3col">
+        <div class="mr-corner-meld" title="対家の副露">
+          <div class="mr-corner-label">対家副露</div>
+          <div class="mr-seat-melds" id="mr-melds-2"></div>
+        </div>
+        <div class="mr-board-seat mr-board-top">
+          ${seatMiniHeader(p2)}
+          <div class="mr-river-box" id="mr-river-2"></div>
+        </div>
+        <div class="mr-corner-meld" title="下家の副露">
+          <div class="mr-corner-label">下家副露</div>
+          <div class="mr-seat-melds" id="mr-melds-1"></div>
+        </div>
       </div>
 
       <!-- 中段：上家 (左) ｜ 中央卓盤（局・巡目・ドラ表示牌） ｜ 下家 (右) -->
       <div class="mr-board-middle">
         <div class="mr-board-seat mr-board-side">
           ${seatMiniHeader(p3)}
-          <div class="mr-seat-melds" id="mr-melds-3"></div>
           <div class="mr-river-box" id="mr-river-3"></div>
         </div>
 
@@ -2419,20 +2519,30 @@ window.openMistakeReplayModal = function (mistakeIdx) {
 
         <div class="mr-board-seat mr-board-side">
           ${seatMiniHeader(p1)}
-          <div class="mr-seat-melds" id="mr-melds-1"></div>
           <div class="mr-river-box" id="mr-river-1"></div>
         </div>
       </div>
 
-      <!-- 自家 (下)：自家の河 ＋ 手牌（左揃え1列）＋ 副露（右下） -->
-      <div class="mr-board-seat mr-board-bottom">
-        <div class="mr-river-box" id="mr-river-0"></div>
-        <div class="mr-user-area">
-          ${seatMiniHeader(p0)}
-          <div class="mr-hand-row">
-            <div id="mr-hand-tiles" class="mr-hand-tiles"></div>
-            <div id="mr-user-melds" class="melds-container"></div>
-          </div>
+      <!-- 下段：左下(上家副露) ｜ 下(自家河) ｜ 右下(自家副露) -->
+      <div class="mr-board-row-3col">
+        <div class="mr-corner-meld" title="上家の副露">
+          <div class="mr-corner-label">上家副露</div>
+          <div class="mr-seat-melds" id="mr-melds-3"></div>
+        </div>
+        <div class="mr-board-seat mr-board-bottom">
+          <div class="mr-river-box" id="mr-river-0"></div>
+        </div>
+        <div class="mr-corner-meld" title="あなたの副露">
+          <div class="mr-corner-label">自家副露</div>
+          <div class="mr-seat-melds" id="mr-user-melds"></div>
+        </div>
+      </div>
+
+      <!-- 自家手牌（左揃え1列） -->
+      <div class="mr-user-area">
+        ${seatMiniHeader(p0)}
+        <div class="mr-hand-row">
+          <div id="mr-hand-tiles" class="mr-hand-tiles"></div>
         </div>
       </div>
     </div>`;
@@ -4550,6 +4660,8 @@ window.addEventListener("DOMContentLoaded", () => {
   });
   if (window.visualViewport) {
     window.visualViewport.addEventListener("resize", () => {
+      // ピンチ/ダブルタップによる一時ズーム中はレイアウトを再計算しない
+      if (window.visualViewport.scale && window.visualViewport.scale > 1.02) return;
       applyUIMode(state.uiMode, false);
     });
   }
@@ -4559,8 +4671,38 @@ window.addEventListener("DOMContentLoaded", () => {
   if (mobReset) mobReset.addEventListener("click", () => startNewRound(true));
   const mobNewRound = document.getElementById("btn-mob-new-round");
   if (mobNewRound) mobNewRound.addEventListener("click", () => startNewRound(false));
+  const mobYakuman = document.getElementById("btn-mob-yakuman");
+  if (mobYakuman) mobYakuman.addEventListener("click", () => toggleYakumanHaipaiMode());
+  const deskYakuman = document.getElementById("btn-toggle-yakuman-mode");
+  if (deskYakuman) deskYakuman.addEventListener("click", () => toggleYakumanHaipaiMode());
   const mobPaifu = document.getElementById("btn-mob-paifu");
   if (mobPaifu) mobPaifu.addEventListener("click", () => openPaifuModal("current"));
+
+  // 詳細ルール設定（箱下あり/なし・ダブル役満設定）の初期同期＆変更連携
+  syncMatchRulesUI();
+  const chkHako = document.getElementById("toggle-rule-hakoshita");
+  if (chkHako) {
+    chkHako.addEventListener("change", () => {
+      playSFX("uiClick");
+      syncMatchRulesToBackend({ hakoshita: chkHako.checked });
+    });
+  }
+  const chkDySuu = document.getElementById("toggle-rule-dy-suuankou");
+  if (chkDySuu) {
+    chkDySuu.addEventListener("change", () => {
+      playSFX("uiClick");
+      syncMatchRulesToBackend({ double_yakuman_suuankou_daisuushii: chkDySuu.checked });
+    });
+  }
+  const chkDyFur = document.getElementById("toggle-rule-dy-furiten");
+  if (chkDyFur) {
+    chkDyFur.addEventListener("change", () => {
+      playSFX("uiClick");
+      syncMatchRulesToBackend({ double_yakuman_furiten_13_chuuren: chkDyFur.checked });
+    });
+  }
+  // 起動時に保存済みの詳細ルールをバックエンドへ同期
+  syncMatchRulesToBackend(null);
   const mobCoachBtn = document.getElementById("btn-mob-toggle-coach");
   if (mobCoachBtn) {
     mobCoachBtn.addEventListener("click", () => {

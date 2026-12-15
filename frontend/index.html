@@ -2,7 +2,7 @@
 <html lang="ja">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" id="app-viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="viewport" id="app-viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#0d1b17" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -11,7 +11,7 @@
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <link rel="apple-touch-icon" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=20261216l" />
+  <link rel="stylesheet" href="./styles.css?v=20261216m" />
 </head>
 <body>
   <!-- アプリ内アップデート通知バナー（GitHub Pages / PWA用） -->
@@ -253,8 +253,8 @@
             <div class="mobile-match-actions">
               <button type="button" class="btn btn-primary btn-xs" id="btn-mob-reset-match">🆕 新規</button>
               <button type="button" class="btn btn-secondary btn-xs" id="btn-mob-new-round">🔄 次局</button>
-              <button type="button" class="btn btn-outline btn-xs" id="btn-mob-toggle-coach">🤖 AI検討</button>
-              <button type="button" class="btn btn-outline btn-xs" id="btn-mob-paifu">📼 牌譜</button>
+              <button type="button" class="btn btn-outline btn-xs" id="btn-mob-yakuman" title="戦績対象外・役満12種＆数え役満リセマラ配牌モード">🎰 役満</button>
+              <button type="button" class="btn btn-outline btn-xs" id="btn-mob-toggle-coach">🤖 検討</button>
               <button type="button" class="btn btn-outline btn-xs" id="btn-mob-toggle-settings">⚙️ 設定</button>
             </div>
             <div class="mobile-coach-mini-tip hidden" id="mobile-coach-mini-tip"></div>
@@ -291,8 +291,24 @@
               </label>
               <button id="btn-reset-match" class="btn btn-primary">🆕 新規対局を開始</button>
               <button id="btn-new-round" class="btn btn-secondary">🔄 次の局へ</button>
+              <button type="button" id="btn-toggle-yakuman-mode" class="btn btn-outline yakuman-mode-btn" title="戦績対象外：毎局、役満12種または数え役満を狙いやすい配牌をリセマラして開始します">🎰 役満配牌モード: OFF</button>
               <button id="btn-open-paifu-modal" class="btn btn-outline">📼 牌譜検討・AI出力</button>
               <button id="btn-bookmark-match" class="btn btn-outline">⭐ 現局面をブックマーク</button>
+            </div>
+            <div class="detailed-rules-bar" id="detailed-rules-bar">
+              <span class="ai-lineup-title">⚙️ 詳細ルール:</span>
+              <label class="rule-check-label" title="ONにすると0点未満（トビ）でもマイナス点のまま対局を続行します">
+                <input type="checkbox" id="toggle-rule-hakoshita" />
+                <span>📦 箱下あり</span>
+              </label>
+              <label class="rule-check-label" title="四暗刻単騎・大四喜をダブル役満（2倍役満）として認めます">
+                <input type="checkbox" id="toggle-rule-dy-suuankou" checked />
+                <span>💎 四暗刻単騎・大四喜 W役満</span>
+              </label>
+              <label class="rule-check-label" title="フリテン状態の国士無双13面待ち・純正九蓮宝燈もダブル役満として認めます">
+                <input type="checkbox" id="toggle-rule-dy-furiten" checked />
+                <span>🔥 フリテン国士13面・純正九蓮 W役満</span>
+              </label>
             </div>
             <div class="ai-lineup-controls" id="ai-lineup-controls">
               <span class="ai-lineup-title">🤖 対戦AI:</span>
@@ -356,13 +372,12 @@
               </div>
               <div class="ai-hand-meld-row orient-hand-top">
                 <div class="ai-concealed-hand" id="p2-hand"></div>
-                <div class="ai-melds-row" id="p2-melds"></div>
               </div>
             </div>
 
-            <!-- 2. 中段（左：上家 ── 中央：四方河＋センターパネル ── 右：下家） -->
+            <!-- 2. 中段（左：上家 ── 中央：四方河＋四隅副露＋センターパネル ── 右：下家） -->
             <div class="table-middle-zone">
-              <!-- 上家 (seat 3 / 左側: 右90度回転の手牌＆副露) -->
+              <!-- 上家 (seat 3 / 左側: 右90度回転の手牌) -->
               <div class="seat-edge seat-left" id="seat-3">
                 <div class="player-header vertical-header player-header-clickable" data-seat="3" title="タップでプレイヤー詳細を表示">
                   <span class="wind-badge" id="p3-wind">北</span>
@@ -374,17 +389,24 @@
                 <div class="ai-side-slot">
                   <div class="ai-hand-meld-row orient-hand-left">
                     <div class="ai-concealed-hand" id="p3-hand"></div>
-                    <div class="ai-melds-row" id="p3-melds"></div>
                   </div>
                 </div>
               </div>
 
-              <!-- 中央：4方向の河（6枚切り×3段）＋中央情報パネル -->
+              <!-- 中央：4方向の河（6枚切り×3段）＋盤面四隅の副露牌＋中央情報パネル -->
               <div class="center-arena-scaler" id="center-arena-scaler">
               <div class="center-arena" id="center-arena">
-                <!-- 対家の河 (180度回転) -->
-                <div class="river-slot river-slot-top">
-                  <div class="river-6grid orient-top" id="p2-river"></div>
+                <!-- 上段：左上(対家副露) ｜ 上(対家河) ｜ 右上(下家副露) -->
+                <div class="center-arena-row center-arena-top">
+                  <div class="board-meld-corner corner-tl" title="対家の副露">
+                    <div class="board-meld-list orient-meld-top" id="p2-melds"></div>
+                  </div>
+                  <div class="river-slot river-slot-top">
+                    <div class="river-6grid orient-top" id="p2-river"></div>
+                  </div>
+                  <div class="board-meld-corner corner-tr" title="下家の副露">
+                    <div class="board-meld-list orient-meld-right" id="p1-melds"></div>
+                  </div>
                 </div>
 
                 <div class="center-arena-mid">
@@ -395,8 +417,9 @@
 
                   <!-- 中央情報ボックス（サイコロ・局表示・ドラ・手番表示） -->
                   <div class="center-info-box" id="center-info-box">
-                    <div style="display:flex; align-items:center; gap:6px; justify-content:center;">
+                    <div style="display:flex; align-items:center; gap:5px; justify-content:center; flex-wrap:wrap;">
                       <span class="match-mode-pill" id="match-mode-pill">東風戦</span>
+                      <span class="yakuman-mode-pill hidden" id="match-yakuman-pill">🎰 役満配牌</span>
                       <div class="round-title" id="match-round-label">東1局</div>
                     </div>
                     <div class="center-counters">
@@ -420,19 +443,26 @@
                   </div>
                 </div>
 
-                <!-- 自家の河 (正向き 0度) -->
-                <div class="river-slot river-slot-bottom">
-                  <div class="river-6grid orient-bottom" id="p0-river"></div>
+                <!-- 下段：左下(上家副露) ｜ 下(自家河) ｜ 右下(自家副露) -->
+                <div class="center-arena-row center-arena-bottom">
+                  <div class="board-meld-corner corner-bl" title="上家の副露">
+                    <div class="board-meld-list orient-meld-left" id="p3-melds"></div>
+                  </div>
+                  <div class="river-slot river-slot-bottom">
+                    <div class="river-6grid orient-bottom" id="p0-river"></div>
+                  </div>
+                  <div class="board-meld-corner corner-br" title="あなたの副露">
+                    <div class="board-meld-list orient-meld-bottom" id="match-user-melds"></div>
+                  </div>
                 </div>
               </div>
               </div>
 
-              <!-- 下家 (seat 1 / 右側: 左90度回転の手牌＆副露) -->
+              <!-- 下家 (seat 1 / 右側: 左90度回転の手牌) -->
               <div class="seat-edge seat-right" id="seat-1">
                 <div class="ai-side-slot">
                   <div class="ai-hand-meld-row orient-hand-right">
                     <div class="ai-concealed-hand" id="p1-hand"></div>
-                    <div class="ai-melds-row" id="p1-melds"></div>
                   </div>
                 </div>
                 <div class="player-header vertical-header player-header-clickable" data-seat="1" title="タップでプレイヤー詳細を表示">
@@ -481,7 +511,6 @@
 
               <div class="user-hand-row">
                 <div class="hand-tiles-container" id="match-user-hand"></div>
-                <div class="melds-container" id="match-user-melds"></div>
               </div>
             </div>
           </div>
@@ -1081,10 +1110,10 @@
     <div id="mr-body" class="mistake-replay-body"></div>
   </div>
 
-  <script src="./api_client.js?v=20261216l"></script>
-  <script src="./sound_engine.js?v=20261216l"></script>
-  <script src="./app.js?v=20261216l"></script>
-  <script src="./riichi_reading.js?v=20261216l"></script>
+  <script src="./api_client.js?v=20261216m"></script>
+  <script src="./sound_engine.js?v=20261216m"></script>
+  <script src="./app.js?v=20261216m"></script>
+  <script src="./riichi_reading.js?v=20261216m"></script>
 </body>
 </html>
 

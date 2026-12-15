@@ -58,13 +58,18 @@ YAKU_JA_MAP = {
     "Suu Ankou": "四暗刻",
     "Suu Ankou Tanki": "四暗刻単騎",
     "Dai Sangen": "大三元",
+    "Daisangen": "大三元",
     "Shousuushii": "小四喜",
+    "Shou Suushii": "小四喜",
     "Daisuushii": "大四喜",
+    "Dai Suushii": "大四喜",
     "Tsuuiisou": "字一色",
+    "Tsuu Iisou": "字一色",
     "Chinroutou": "清老頭",
     "Ryuuiisou": "緑一色",
     "Chuuren Poutou": "九蓮宝燈",
     "Junsei Chuuren Poutou": "純正九蓮宝燈",
+    "Daburu Chuuren Poutou": "純正九蓮宝燈",
     "Suu Kantsu": "四槓子",
     "Tenhou": "天和",
     "Chiihou": "地和",
@@ -392,6 +397,39 @@ WIND_MAP = {
 }
 
 
+KOKUSHI_13_TILES = {0, 8, 9, 17, 18, 26, 27, 28, 29, 30, 31, 32, 33}
+
+
+def _is_kokushi_13_wait(tiles136: List[int], win_tile136: int, melds: Optional[List[Meld]]) -> bool:
+    if melds:
+        return False
+    rem = list(tiles136)
+    if win_tile136 in rem:
+        rem.remove(win_tile136)
+    else:
+        return False
+    c34 = tiles136_to_counts34(rem)
+    return all(c34[t] == 1 for t in KOKUSHI_13_TILES) and sum(c34) == 13
+
+
+def _is_junsei_chuuren_9_wait(tiles136: List[int], win_tile136: int, melds: Optional[List[Meld]]) -> bool:
+    if melds:
+        return False
+    rem = list(tiles136)
+    if win_tile136 in rem:
+        rem.remove(win_tile136)
+    else:
+        return False
+    c34 = tiles136_to_counts34(rem)
+    for suit in range(3):
+        base = suit * 9
+        if sum(c34[base:base + 9]) == 13:
+            expected = [3, 1, 1, 1, 1, 1, 1, 1, 3]
+            if [c34[base + i] for i in range(9)] == expected:
+                return True
+    return False
+
+
 def evaluate_win_hand(
     tiles136: List[int],
     win_tile136: int,
@@ -402,9 +440,12 @@ def evaluate_win_hand(
     is_ippatsu: bool = False,
     player_wind: int = 0,
     round_wind: int = 0,
+    is_furiten: bool = False,
+    double_yakuman_suuankou_daisuushii: bool = True,
+    double_yakuman_furiten_13_chuuren: bool = True,
 ) -> Dict:
     """
-    雀魂ルール（赤ドラあり・喰いタンあり）で和了手牌の翻・符・役・点数を計算する
+    雀魂ルール準拠（赤ドラ・喰いタンあり）＋カスタムダブル役満ルール対応の点数計算
     """
     config = HandConfig(
         is_tsumo=is_tsumo,
@@ -415,7 +456,7 @@ def evaluate_win_hand(
         options=OptionalRules(
             has_open_tanyao=True,
             has_aka_dora=True,
-            has_double_yakuman=False,
+            has_double_yakuman=True,
         ),
     )
     res = _calculator.estimate_hand_value(
@@ -437,24 +478,77 @@ def evaluate_win_hand(
             "yaku": [],
         }
 
+    is_dealer = (player_wind == 0)
+    has_yakuman = any(getattr(y, "is_yakuman", False) for y in (res.yaku or []))
+
     yaku_ja = []
     if res.yaku:
         for y in res.yaku:
             name_en = y.name
+            y_han = y.han_closed if not melds else (y.han_open or y.han_closed)
+
+            # 国士無双十三面待ち・純正九蓮宝燈・四暗刻単騎・大四喜のダブル役満ルール反映
+            if name_en in ("Kokushi Musou", "Kokushi Musou Juusanmen Matchi"):
+                if _is_kokushi_13_wait(tiles136, win_tile136, melds):
+                    name_en = "Kokushi Musou Juusanmen Matchi"
+                    allow_double = (not is_furiten) or double_yakuman_furiten_13_chuuren
+                    y_han = 26 if allow_double else 13
+                else:
+                    y_han = 13
+            elif name_en in ("Chuuren Poutou", "Junsei Chuuren Poutou", "Daburu Chuuren Poutou"):
+                if _is_junsei_chuuren_9_wait(tiles136, win_tile136, melds):
+                    name_en = "Junsei Chuuren Poutou"
+                    allow_double = (not is_furiten) or double_yakuman_furiten_13_chuuren
+                    y_han = 26 if allow_double else 13
+                else:
+                    y_han = 13
+            elif name_en == "Suu Ankou Tanki":
+                y_han = 26 if double_yakuman_suuankou_daisuushii else 13
+            elif name_en in ("Dai Suushii", "Daisuushii"):
+                y_han = 26 if double_yakuman_suuankou_daisuushii else 13
+
+            label_ja = YAKU_JA_MAP.get(name_en, name_en)
+            if y_han >= 26:
+                label_ja = f"{label_ja}（W役満）"
+
             yaku_ja.append({
-                "name": YAKU_JA_MAP.get(name_en, name_en),
+                "name": label_ja,
                 "name_en": name_en,
-                "han": y.han_closed if not melds else (y.han_open or y.han_closed),
+                "han": y_han,
             })
 
     cost = res.cost or {}
     main_pt = cost.get("main", 0)
     add_pt = cost.get("additional", 0)
     total_pt = cost.get("total", main_pt + add_pt * 2 if is_tsumo else main_pt)
+    final_han = res.han
+
+    # 役満複合／ダブル役満の点数をルール設定に合わせて厳密再計算
+    if has_yakuman:
+        final_han = sum(int(y["han"]) for y in yaku_ja)
+        mult = max(1, final_han // 13)
+        if is_dealer:
+            if is_tsumo:
+                main_pt = 16000 * mult
+                add_pt = 16000 * mult
+                total_pt = 48000 * mult
+            else:
+                main_pt = 48000 * mult
+                add_pt = 0
+                total_pt = 48000 * mult
+        else:
+            if is_tsumo:
+                main_pt = 16000 * mult
+                add_pt = 8000 * mult
+                total_pt = 32000 * mult
+            else:
+                main_pt = 32000 * mult
+                add_pt = 0
+                total_pt = 32000 * mult
 
     return {
         "valid": True,
-        "han": res.han,
+        "han": final_han,
         "fu": res.fu,
         "points_main": main_pt,
         "points_additional": add_pt,
