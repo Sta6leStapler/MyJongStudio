@@ -431,9 +431,9 @@ class LocalMatchGame:
         max_other = max(self.scores[p] for p in range(4) if p != seat)
         min_other = min(self.scores[p] for p in range(4) if p != seat)
         is_late_match = self.kyoku_index >= (self._max_kyoku() - 2)
-        if my_score - max_other >= 7000 and is_late_match:
+        if (my_score - max_other >= 7000 and is_late_match) or (my_score >= 36000 and my_score > max_other + 5000):
             return "leading"
-        if min_other - my_score >= 6000 and is_late_match:
+        if (min_other - my_score >= 5000 and is_late_match) or (my_score <= 18000 and my_score < min_other):
             return "trailing"
         if seat == self.dealer_seat:
             return "dealer_attack"
@@ -1418,6 +1418,10 @@ class LocalMatchGame:
                 seat_wind=self._get_seat_wind(0),
                 user_action=action,
                 rule_profile=self.rule_profile,
+                turn=self.turn_count,
+                visible34=self._get_visible34(),
+                has_riichi_threat=has_riichi_threat,
+                score_situation=self._infer_score_situation(0),
             )
             meld_rev.update({
                 "kind": "meld",

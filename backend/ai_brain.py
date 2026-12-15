@@ -535,6 +535,11 @@ def generate_six_focus_advices(
     return advices
 
 
+YAOCHU_INDICES = (0, 8, 9, 17, 18, 26, 27, 28, 29, 30, 31, 32, 33)
+YAOCHU_SET = set(YAOCHU_INDICES)
+SUIT_JA_NAMES = ("萬子", "筒子", "索子")
+
+
 def estimate_hand_potential(
     counts34: List[int],
     tiles136: List[int],
@@ -547,6 +552,7 @@ def estimate_hand_potential(
 ) -> Tuple[float, int, List[str]]:
     """
     指定牌を切った後の手牌（副露含む）の期待打点と戦術タグを算出する
+    （国士無双・清一色・混一色・七対子・三暗刻・対々和・三色同順・一気通貫・タンヤオ・役牌・ドラ対応）
     """
     tags = []
     full_counts34 = list(counts34)
@@ -560,13 +566,38 @@ def estimate_hand_potential(
             dora_count += 1
         dora_count += dora_tiles34.count(t34)
 
-    for m in (open_melds or []):
+    open_melds_list = open_melds or []
+    is_menzen = (melds_count == 0) or (not any(m.get("opened", True) for m in open_melds_list))
+    has_chi_meld = any(m.get("type") == "chi" for m in open_melds_list)
+
+    for m in open_melds_list:
         for t in m.get("tiles", [])[:3]:
             mt34 = t["tile34"]
             full_counts34[mt34] += 1
             if t.get("aka"):
                 dora_count += 1
             dora_count += dora_tiles34.count(mt34)
+
+    is_dealer = (seat_wind == 0)
+    multiplier = 1.48 if is_dealer else 1.0
+
+    # 国士無双ポテンシャル（門前・副露なし）
+    if melds_count == 0:
+        y_kinds = sum(1 for idx in YAOCHU_INDICES if counts34[idx] >= 1)
+        y_pair = 1 if any(counts34[idx] >= 2 for idx in YAOCHU_INDICES) else 0
+        kokushi_sh = 13 - y_kinds - y_pair
+        if kokushi_sh <= 0:
+            tags.append("国士無双聴牌")
+            return round(32000 * multiplier), dora_count, tags
+        elif kokushi_sh == 1:
+            tags.append("国士1向聴")
+            return round(24000 * multiplier), dora_count, tags
+        elif kokushi_sh == 2:
+            tags.append("国士狙い")
+            return round(16000 * multiplier), dora_count, tags
+        elif y_kinds >= 9:
+            tags.append("国士狙い")
+            return round((11000 if y_kinds >= 10 else 7800) * multiplier), dora_count, tags
 
     tanyao_tiles = 0
     for s in range(3):
@@ -585,17 +616,103 @@ def estimate_hand_potential(
             yakuhai_han += 0.65
             tags.append(f"{tile34_to_ja(y_idx)}対子")
 
+    # 染め手（清一色・混一色）評価
+    meld_suits = {
+        t["tile34"] // 9
+        for m in open_melds_list
+        for t in m.get("tiles", [])
+        if t["tile34"] < 27
+    }
     suit_counts = [
         sum(full_counts34[0:9]),
         sum(full_counts34[9:18]),
         sum(full_counts34[18:27]),
     ]
     z_count = sum(full_counts34[27:34])
-    max_suit = max(suit_counts)
+    best_suit = max(range(3), key=lambda s: suit_counts[s])
+    max_suit = suit_counts[best_suit]
+    flush_possible = (len(meld_suits) <= 1) and (not meld_suits or best_suit in meld_suits)
     honitsu_bonus = 0.0
-    if max_suit + z_count >= 11 and max_suit >= 8:
-        honitsu_bonus = 1.6 if max_suit + z_count >= 12 else 0.7
-        tags.append("染手狙い")
+    if flush_possible:
+        if max_suit >= 12 and z_count == 0:
+            honitsu_bonus = 6.0 if is_menzen else 5.0
+            tags.append("清一色")
+        elif max_suit >= 11 and z_count <= 1:
+            honitsu_bonus = 4.2 if is_menzen else 3.4
+            tags.append("清一色狙い")
+        elif max_suit + z_count >= 13 and max_suit >= 6:
+            honitsu_bonus = 3.0 if is_menzen else 2.0
+            tags.append("混一色")
+        elif max_suit + z_count == 12 and max_suit >= 6:
+            honitsu_bonus = 2.4 if is_menzen else 1.75
+            tags.append("混一色狙い")
+        elif max_suit + z_count == 11 and max_suit >= 6:
+            honitsu_bonus = 1.65 if is_menzen else 1.25
+            tags.append("染手狙い")
+        elif max_suit + z_count == 10 and max_suit >= 6:
+            honitsu_bonus = 0.95 if is_menzen else 0.7
+            tags.append("混一色意識")
+
+    # 七対子・三暗刻・対々和ポテンシャル
+    pair_cnt = sum(1 for i in range(34) if counts34[i] >= 2)
+    closed_trips = sum(1 for i in range(34) if counts34[i] >= 3)
+    open_pon_kan = sum(1 for m in open_melds_list if m.get("type") in ("pon", "daiminkan", "ankan", "kakan"))
+    closed_ankan = sum(1 for m in open_melds_list if m.get("type") == "ankan")
+    total_trips = closed_trips + open_pon_kan
+
+    chiitoi_bonus = 0.0
+    if melds_count == 0:
+        if pair_cnt >= 6:
+            chiitoi_bonus = 2.1
+            tags.append("七対子")
+        elif pair_cnt == 5:
+            chiitoi_bonus = 1.65
+            tags.append("七対子")
+        elif pair_cnt == 4:
+            chiitoi_bonus = 0.75
+            tags.append("七対子目")
+
+    toitoi_sanankou_bonus = 0.0
+    if closed_trips + closed_ankan >= 3:
+        toitoi_sanankou_bonus = max(toitoi_sanankou_bonus, 2.0)
+        tags.append("三暗刻")
+    if (not has_chi_meld) and (total_trips + (pair_cnt - closed_trips)) >= 5 and total_trips >= 2:
+        toitoi_sanankou_bonus = max(toitoi_sanankou_bonus, 1.85 if total_trips >= 3 else 1.15)
+        if "対々和" not in tags:
+            tags.append("対々和")
+
+    # 三色同順・一気通貫ポテンシャル（門前・副露とも）
+    sanshoku_bonus = 0.0
+    for st in range(7):
+        covered = 0
+        exact_suits = 0
+        for s in range(3):
+            b = s * 9 + st
+            c_in = (1 if full_counts34[b] >= 1 else 0) + (1 if full_counts34[b + 1] >= 1 else 0) + (1 if full_counts34[b + 2] >= 1 else 0)
+            covered += c_in
+            if c_in == 3:
+                exact_suits += 1
+        if exact_suits == 3:
+            sanshoku_bonus = max(sanshoku_bonus, 2.0 if is_menzen else 1.0)
+        elif covered >= 8:
+            sanshoku_bonus = max(sanshoku_bonus, 1.1 if is_menzen else 0.55)
+        elif covered == 7 and exact_suits >= 1:
+            sanshoku_bonus = max(sanshoku_bonus, 0.55 if is_menzen else 0.25)
+    if sanshoku_bonus >= 0.8:
+        tags.append("三色目")
+
+    ittsu_bonus = 0.0
+    for s in range(3):
+        b = s * 9
+        uniq_in_suit = sum(1 for i in range(9) if full_counts34[b + i] >= 1)
+        if uniq_in_suit >= 9:
+            ittsu_bonus = max(ittsu_bonus, 2.0 if is_menzen else 1.0)
+        elif uniq_in_suit == 8:
+            ittsu_bonus = max(ittsu_bonus, 1.05 if is_menzen else 0.55)
+        elif uniq_in_suit == 7:
+            ittsu_bonus = max(ittsu_bonus, 0.45 if is_menzen else 0.2)
+    if ittsu_bonus >= 0.8:
+        tags.append("一通目")
 
     ryanmen_score = 0.0
     for s in range(3):
@@ -609,16 +726,25 @@ def estimate_hand_potential(
 
     tanyao_bonus = 0.0
     if tanyao_tiles >= 11:
-        tanyao_bonus = 0.85 if tanyao_tiles >= 12 else 0.45
+        tanyao_bonus = 0.9 if tanyao_tiles >= 12 else 0.48
         tags.append("タンヤオ")
 
-    menzen_bonus = 1.35 if melds_count == 0 else 0.0
-    est_han = max(1.0, menzen_bonus + dora_count * 1.0 + yakuhai_han + tanyao_bonus + honitsu_bonus + min(0.8, ryanmen_score))
+    menzen_bonus = 1.4 if is_menzen else 0.0
+    yaku_peak = max(
+        honitsu_bonus + yakuhai_han + toitoi_sanankou_bonus * 0.7,
+        chiitoi_bonus + honitsu_bonus * 0.65,
+        yakuhai_han + tanyao_bonus + sanshoku_bonus + ittsu_bonus + toitoi_sanankou_bonus + min(0.8, ryanmen_score),
+    )
+    est_han = max(1.0, menzen_bonus + dora_count * 1.0 + yaku_peak)
 
-    is_dealer = (seat_wind == 0)
-    multiplier = 1.45 if is_dealer else 1.0
-    if est_han >= 4.5:
-        est_points = 8500 * multiplier
+    if est_han >= 12.0:
+        est_points = 32000 * multiplier
+    elif est_han >= 8.0:
+        est_points = 16000 * multiplier
+    elif est_han >= 6.0:
+        est_points = 12000 * multiplier
+    elif est_han >= 4.5:
+        est_points = 8000 * multiplier
     elif est_han >= 3.5:
         est_points = 6200 * multiplier
     elif est_han >= 2.5:
@@ -629,6 +755,237 @@ def estimate_hand_potential(
         est_points = 1500 * multiplier
 
     return round(est_points), dora_count, tags
+
+
+def _detect_hand_strategy(
+    counts34: List[int],
+    tiles136: List[int],
+    current_detail: Dict[str, int],
+    dora_tiles34: List[int],
+    round_wind: int,
+    seat_wind: int,
+    turn: int,
+    melds_count: int,
+    open_melds_list: List[Dict],
+    has_riichi_threat: bool,
+    threat_count: int,
+    score_situation: str,
+    ai_style: str,
+    is_top_prize: bool,
+) -> Dict[str, Any]:
+    """
+    手牌全体・巡目・点棒状況・雀風から実践的な大局観（戦略モード）を判定する：
+    - 国士無双ルート（9種9牌以上）
+    - 配牌・序盤からの清一色／混一色決め打ち（悪配牌からの混一色シフト含む）
+    - 悪配牌でのオリ気味・安牌抱え・危険牌先切り（スリム進行）
+    - 七対子決め打ち・単騎狙いルート
+    - 対々和／三暗刻ルート
+    """
+    is_menzen = (melds_count == 0) or (not any(m.get("opened", True) for m in open_melds_list))
+    has_chi_meld = any(m.get("type") == "chi" for m in open_melds_list)
+    reg_sh = current_detail.get("regular", 8)
+    chii_sh = current_detail.get("chiitoitsu", 99)
+    koku_sh = current_detail.get("kokushi", 99)
+    best_sh = current_detail.get("best", reg_sh)
+
+    # 手牌＋副露の枚数構成
+    full34 = list(counts34)
+    for m in open_melds_list:
+        for t in m.get("tiles", [])[:3]:
+            full34[t["tile34"]] += 1
+
+    total_dora = sum(1 for tid in tiles136 if is_aka(tid) or (tid // 4) in dora_tiles34)
+    for m in open_melds_list:
+        for t in m.get("tiles", [])[:3]:
+            if t.get("aka") or t["tile34"] in dora_tiles34:
+                total_dora += 1
+
+    yakuhai_set = {27 + round_wind, 27 + seat_wind, 31, 32, 33}
+    has_yakuhai_pair_or_trip = any(full34[y] >= 2 for y in yakuhai_set)
+
+    # 1. 国士無双ルート判定（9種9牌以上）
+    unique_yaochu = sum(1 for idx in YAOCHU_INDICES if counts34[idx] >= 1)
+    yaochu_pairs = sum(1 for idx in YAOCHU_INDICES if counts34[idx] >= 2)
+    kokushi_strength = 0.0
+    if melds_count == 0:
+        if koku_sh <= 1:
+            kokushi_strength = 1.0
+        elif koku_sh == 2:
+            kokushi_strength = 0.95
+        elif unique_yaochu >= 10:
+            kokushi_strength = 0.92 if turn <= 13 else 0.72
+        elif unique_yaochu == 9:
+            # 9種9牌以上は実践的に国士無双を強く意識（特に序盤・通常手が遠い場合）
+            if turn <= 9 or reg_sh >= 3 or ai_style == "value_menzen" or score_situation == "trailing":
+                kokushi_strength = 0.85 if (reg_sh >= 3 or turn <= 5) else 0.72
+            elif reg_sh >= 2:
+                kokushi_strength = 0.55
+        elif unique_yaochu == 8 and turn <= 4 and reg_sh >= 5 and (ai_style == "value_menzen" or score_situation == "trailing"):
+            kokushi_strength = 0.48
+
+    # 2. 染め手（清一色・混一色）決め打ち判定（配牌・序盤・悪配牌シフト対応）
+    meld_suits = {
+        t["tile34"] // 9
+        for m in open_melds_list
+        for t in m.get("tiles", [])
+        if t["tile34"] < 27
+    }
+    suit_totals = [sum(full34[s * 9 : s * 9 + 9]) for s in range(3)]
+    z_total = sum(full34[27:34])
+    best_suit = max(range(3), key=lambda s: suit_totals[s])
+    suit_cnt = suit_totals[best_suit]
+    flush_tiles_cnt = suit_cnt + z_total
+    total_tiles_all = sum(full34)
+    off_suit_cnt = max(0, total_tiles_all - flush_tiles_cnt)
+    flush_possible = (len(meld_suits) <= 1) and (not meld_suits or best_suit in meld_suits)
+
+    flush_strength = 0.0
+    flush_kind: Optional[str] = None
+    if flush_possible and kokushi_strength < 0.7:
+        # すでに副露で染め手方向なら強力維持
+        if melds_count >= 1 and off_suit_cnt <= 4 and suit_cnt >= 6:
+            flush_kind = "chinitsu" if (z_total <= 1 and suit_cnt >= 10) else "honitsu"
+            flush_strength = 0.95 if off_suit_cnt <= 2 else (0.82 if off_suit_cnt == 3 else 0.65)
+        elif suit_cnt >= 10 and (off_suit_cnt + z_total) <= 4:
+            # 清一色決め打ち
+            flush_kind = "chinitsu"
+            flush_strength = 0.95 if suit_cnt >= 11 else 0.80
+        elif flush_tiles_cnt >= 11 and suit_cnt >= 6:
+            # 11枚以上同色+字牌（他色3枚以下）→ ほぼ確定で混一色決め打ち
+            flush_kind = "honitsu"
+            flush_strength = 0.92 if off_suit_cnt <= 2 else 0.84
+        elif flush_tiles_cnt == 10 and suit_cnt >= 6:
+            # 10枚（他色4枚）→ 通常手2シャンテン以上なら配牌〜中盤から混一色決め打ち有力（すでに1シャンテン好形は通常優先）
+            if reg_sh >= 2 and (turn <= 8 or has_yakuhai_pair_or_trip or ai_style == "value_menzen" or score_situation == "trailing"):
+                flush_kind = "honitsu"
+                flush_strength = 0.84 if (reg_sh >= 3 or turn <= 5 or has_yakuhai_pair_or_trip) else 0.70
+            elif reg_sh == 1 and off_suit_cnt <= 2:
+                flush_kind = "honitsu"
+                flush_strength = 0.72
+        elif flush_tiles_cnt == 9 and suit_cnt >= 5:
+            # 悪い配牌（通常手3〜5シャンテン）からの混一色シフト！
+            if reg_sh >= 3 and turn <= 8 and (z_total >= 3 or has_yakuhai_pair_or_trip or ai_style == "value_menzen" or score_situation == "trailing"):
+                flush_kind = "honitsu"
+                flush_strength = 0.68 if (reg_sh >= 4 or has_yakuhai_pair_or_trip) else 0.54
+            elif reg_sh >= 4 and turn <= 6:
+                flush_kind = "honitsu"
+                flush_strength = 0.55
+
+        if flush_strength > 0.0:
+            if ai_style == "value_menzen":
+                flush_strength = min(1.0, flush_strength + 0.12)
+            elif score_situation == "trailing":
+                flush_strength = min(1.0, flush_strength + 0.10)
+            elif score_situation == "leading" and not is_top_prize and off_suit_cnt >= 4:
+                flush_strength = max(0.0, flush_strength - 0.15)
+
+    # 3. 七対子ルート判定
+    pair_cnt = sum(1 for i in range(34) if counts34[i] >= 2)
+    chiitoi_strength = 0.0
+    if melds_count == 0 and kokushi_strength < 0.7:
+        if chii_sh == 0 and reg_sh >= 1:
+            chiitoi_strength = 0.95
+        elif chii_sh == 1 and (reg_sh >= 2 or pair_cnt >= 5):
+            chiitoi_strength = 0.85 if reg_sh >= 3 else 0.72
+        elif pair_cnt >= 4 and reg_sh >= 3:
+            chiitoi_strength = 0.68 if reg_sh >= 4 else 0.52
+
+    # 4. 対々和・三暗刻ルート判定
+    closed_trips = sum(1 for i in range(34) if counts34[i] >= 3)
+    open_pon_kan = sum(1 for m in open_melds_list if m.get("type") in ("pon", "daiminkan", "ankan", "kakan"))
+    pairs_and_trips = pair_cnt + open_pon_kan
+    toitoi_strength = 0.0
+    if (not has_chi_meld) and kokushi_strength < 0.7:
+        if closed_trips >= 3 or (pairs_and_trips >= 5 and (closed_trips + open_pon_kan) >= 2):
+            toitoi_strength = 0.78
+        elif pairs_and_trips >= 4 and (closed_trips + open_pon_kan) >= 2 and reg_sh >= 2:
+            toitoi_strength = 0.55
+
+    # 5. 悪配牌でのオリ気味・スリム進行（安牌抱え・危険中張牌先切り）判定
+    defensive_slim_strength = 0.0
+    if kokushi_strength < 0.6 and flush_strength < 0.6 and chiitoi_strength < 0.65:
+        if best_sh >= 5 and total_dora <= 2:
+            # 5シャンテン以上の激悪配牌 → オリ気味・安牌抱え＆中張牌先切り
+            defensive_slim_strength = 0.90 if not is_top_prize else 0.70
+        elif best_sh == 4 and total_dora <= 1 and (turn >= 2 or score_situation == "leading" or not is_top_prize):
+            # 4シャンテンかつドラ薄の悪い配牌 → 序盤からスリムに安牌抱え
+            defensive_slim_strength = 0.72 if not is_top_prize else 0.52
+        elif best_sh >= 3 and turn >= 7 and total_dora <= 1:
+            # 中盤で3シャンテン以上・安手 → 無理せず安牌抱えオリ気味
+            defensive_slim_strength = 0.82 if not is_top_prize else 0.60
+        elif best_sh >= 2 and turn >= 10 and total_dora == 0 and (score_situation == "leading" or not is_top_prize):
+            # 終盤で2シャンテン安手 → 受け気味スリム進行
+            defensive_slim_strength = 0.70 if score_situation == "leading" else 0.55
+        elif score_situation == "leading" and not is_top_prize and best_sh >= 2 and turn >= 6:
+            # トップ目（ラス回避）の安全進行
+            defensive_slim_strength = 0.58
+
+        if score_situation == "trailing":
+            defensive_slim_strength *= 0.45
+        elif threat_count > 0 and best_sh >= 3:
+            defensive_slim_strength = min(1.0, defensive_slim_strength + 0.25)
+
+    # 中盤以降の通常手でも安牌1枚持ち（スリム進行）を意識するか
+    slim_keep_safe = (
+        turn >= 6
+        and best_sh in (1, 2)
+        and (not is_top_prize or score_situation == "leading" or threat_count > 0)
+        and score_situation != "trailing"
+    )
+
+    # プライマリ戦略モードの決定
+    primary_mode = "standard"
+    label = "通常進行"
+    summary = ""
+    if kokushi_strength >= 0.7:
+        primary_mode = "kokushi"
+        label = f"国士無双ルート ({unique_yaochu}種)"
+        summary = f"么九牌が{unique_yaochu}種揃っているため、国士無双を目指して中張牌から切り出す進行を推奨します。"
+    elif flush_strength >= 0.54 and flush_kind is not None:
+        primary_mode = flush_kind
+        s_ja = SUIT_JA_NAMES[best_suit]
+        if flush_kind == "chinitsu":
+            label = f"清一色ルート ({s_ja}{suit_cnt}枚)"
+            summary = f"{s_ja}が{suit_cnt}枚集中しているため、清一色の超高打点を見据えた染め手進行を推奨します。"
+        else:
+            label = f"混一色決め打ち ({s_ja}+字牌{flush_tiles_cnt}枚)"
+            if reg_sh >= 3:
+                summary = f"通常手は{reg_sh}シャンテンと厳しいため、{s_ja}＋字牌（{flush_tiles_cnt}枚）の混一色に舵を切って打点と安全度を両立します。"
+            else:
+                summary = f"{s_ja}＋字牌が{flush_tiles_cnt}枚集まっているため、序盤から混一色に決め打って他色牌を整理する進行が有力です。"
+    elif chiitoi_strength >= 0.65:
+        primary_mode = "chiitoitsu"
+        label = f"七対子ルート ({pair_cnt}対子)"
+        summary = f"対子が{pair_cnt}組あり七対子本線です。危険な中張牌から処理し、字牌・端牌・ドラなどの出やすい単騎待ちを残す進行を推奨します。"
+    elif defensive_slim_strength >= 0.55:
+        primary_mode = "defensive_slim"
+        label = "悪配牌・安牌抱えスリム進行"
+        summary = f"手牌が{best_sh}シャンテンと苦しく無理に追うと放銃リスクが高いため、安牌（字牌・端牌）を抱えつつ危険な中張牌を先切りするオリ気味進行を推奨します。"
+    elif toitoi_strength >= 0.65:
+        primary_mode = "toitoi"
+        label = "対々和・三暗刻ルート"
+        summary = "対子・暗刻が豊富なため、トイトイ・三暗刻の高打点ルートを意識して対子を維持します。"
+
+    return {
+        "primary_mode": primary_mode,
+        "label": label,
+        "summary": summary,
+        "is_menzen": is_menzen,
+        "kokushi_strength": round(kokushi_strength, 2),
+        "unique_yaochu": unique_yaochu,
+        "yaochu_pairs": yaochu_pairs,
+        "flush_strength": round(flush_strength, 2),
+        "flush_kind": flush_kind,
+        "flush_suit": best_suit if flush_possible else None,
+        "flush_tiles_cnt": flush_tiles_cnt,
+        "off_suit_cnt": off_suit_cnt,
+        "chiitoi_strength": round(chiitoi_strength, 2),
+        "pair_cnt": pair_cnt,
+        "toitoi_strength": round(toitoi_strength, 2),
+        "defensive_slim_strength": round(defensive_slim_strength, 2),
+        "slim_keep_safe": slim_keep_safe,
+        "total_dora": total_dora,
+    }
 
 
 def evaluate_hand_with_ai(
@@ -670,6 +1027,7 @@ def evaluate_hand_with_ai(
         melds_count=melds_count,
         compute_two_step=True,
     )
+    current_detail = base_analysis["current_detail"]
     current_shanten = base_analysis["current_shanten"]
     candidates = base_analysis["candidates"]
 
@@ -680,9 +1038,10 @@ def evaluate_hand_with_ai(
     threat_count = sum(1 for opp in (opponents or []) if opp.get("is_riichi", False) or len(opp.get("melds", [])) >= 2)
 
     # 副露済み手牌の「役なし防止（確定役・喰いタン・役牌バック・染め手維持）」判定用情報
-    yaochu_set = {0, 8, 9, 17, 18, 26, 27, 28, 29, 30, 31, 32, 33}
+    yaochu_set = YAOCHU_SET
     yakuhai_set = {27 + round_wind, 27 + seat_wind, 31, 32, 33}
     open_melds_list = open_melds or []
+    is_menzen_hand = (melds_count == 0) or (not any(m.get("opened", True) for m in open_melds_list))
     has_confirmed_open_yakuhai = any(
         (m.get("tiles") and m["tiles"][0]["tile34"] in yakuhai_set and m.get("type") in ("pon", "daiminkan", "ankan", "kakan"))
         for m in open_melds_list
@@ -698,11 +1057,91 @@ def evaluate_hand_with_ai(
         if t["tile34"] < 27
     }
 
+    # 実践的な大局観（国士・染め手決め打ち・悪配牌スリム・七対子・トイトイ）を事前判定
+    strategy_plan = _detect_hand_strategy(
+        counts34=counts34,
+        tiles136=tiles136,
+        current_detail=current_detail,
+        dora_tiles34=dora_tiles34,
+        round_wind=round_wind,
+        seat_wind=seat_wind,
+        turn=turn,
+        melds_count=melds_count,
+        open_melds_list=open_melds_list,
+        has_riichi_threat=has_riichi_threat,
+        threat_count=threat_count,
+        score_situation=score_situation,
+        ai_style=ai_style,
+        is_top_prize=is_top_prize,
+    )
+
+    koku_str = strategy_plan["kokushi_strength"]
+    flush_str = strategy_plan["flush_strength"]
+    flush_suit = strategy_plan["flush_suit"]
+    flush_kind = strategy_plan["flush_kind"]
+    off_suit_cnt_before = strategy_plan["off_suit_cnt"]
+    chii_str = strategy_plan["chiitoi_strength"]
+    toitoi_str = strategy_plan["toitoi_strength"]
+    def_slim_str = strategy_plan["defensive_slim_strength"]
+    slim_keep_safe = strategy_plan["slim_keep_safe"]
+
+    middle_tiles_cnt = sum(counts34[i] for i in range(27) if i not in yaochu_set)
+    mangan_thresh = 11000 if seat_wind == 0 else 7700
+    haneman_thresh = 16000 if seat_wind == 0 else 11600
+
+    # 他家の河全体（七対子スジひっかけ・スリム安牌判定用）
+    opp_discards34_all = set()
+    for opp in (opponents or []):
+        for d in opp.get("safe_tiles34", []):
+            opp_discards34_all.add(d)
+        for d in opp.get("discards", []):
+            if isinstance(d, int):
+                opp_discards34_all.add(d // 4)
+
+    def _is_isolated_tile(c34_arr: List[int], idx34: int) -> bool:
+        if c34_arr[idx34] != 1:
+            return False
+        if idx34 >= 27:
+            return True
+        b = (idx34 // 9) * 9
+        pos = idx34 % 9
+        for delta in (-2, -1, 1, 2):
+            np = pos + delta
+            if 0 <= np < 9 and c34_arr[b + np] > 0:
+                return False
+        return True
+
+    def _is_semi_isolated_tile(c34_arr: List[int], idx34: int) -> bool:
+        if c34_arr[idx34] != 1:
+            return False
+        if idx34 >= 27:
+            return True
+        b = (idx34 // 9) * 9
+        pos = idx34 % 9
+        for delta in (-1, 1):
+            np = pos + delta
+            if 0 <= np < 9 and c34_arr[b + np] > 0:
+                return False
+        return True
+
+    # 手牌内の安全牌候補数（安牌1枚抱えスリム進行の判定用）
+    safe_tiles_in_hand = 0
+    for idx_s in range(34):
+        if counts34[idx_s] > 0:
+            if idx_s in opp_discards34_all or (idx_s >= 27 and total_visible34[idx_s] >= 2):
+                safe_tiles_in_hand += counts34[idx_s]
+
     for c in candidates:
         t_dict = c["tile"]
         tid = t_dict["id"]
         t34 = t_dict["tile34"]
         aka = t_dict["aka"]
+        after_detail = c.get("shanten_detail") or {}
+
+        pre_count_t34 = counts34[t34]
+        is_iso = _is_isolated_tile(counts34, t34)
+        is_semi_iso = _is_semi_isolated_tile(counts34, t34)
+        is_discard_dora = (t34 in dora_tiles34) or aka
 
         counts34[t34] -= 1
         est_points, dora_kept, yaku_tags = estimate_hand_potential(
@@ -718,7 +1157,7 @@ def evaluate_hand_with_ai(
 
         # 副露時は役なしテンパイ・役崩しを強く回避する
         open_yaku_adjust = 0.0
-        if melds_count > 0 and not has_confirmed_open_yakuhai:
+        if melds_count > 0 and not is_menzen_hand and not has_confirmed_open_yakuhai:
             # 1. 喰いタンルート（副露に么九牌がない）
             if not open_meld_has_yaochu:
                 rem_yaochu = sum(counts34[idx] for idx in yaochu_set)
@@ -734,11 +1173,18 @@ def evaluate_hand_with_ai(
                 target_suit = next(iter(open_meld_suits))
                 suit_tiles_rem = sum(counts34[target_suit * 9 : target_suit * 9 + 9]) + sum(counts34[27:34])
                 off_suit_rem = sum(counts34) - suit_tiles_rem
-                if off_suit_rem <= 3:
+                if off_suit_rem <= 4:
                     if t34 < 27 and (t34 // 9) != target_suit:
-                        open_yaku_adjust += 240.0
+                        open_yaku_adjust += 280.0
                     elif (t34 >= 27 or (t34 // 9) == target_suit) and off_suit_rem > 0:
-                        open_yaku_adjust -= 160.0
+                        open_yaku_adjust -= 180.0
+
+        # 七対子テンパイ時の単騎待ち牌を事前取得（counts34はdiscard後の状態）
+        chiitoi_tanki_tile = None
+        if melds_count == 0 and after_detail.get("chiitoitsu") == 0:
+            singles = [i for i in range(34) if counts34[i] == 1]
+            if len(singles) == 1:
+                chiitoi_tanki_tile = singles[0]
 
         counts34[t34] += 1
 
@@ -756,19 +1202,49 @@ def evaluate_hand_with_ai(
         avg_waits = c["avg_tenpai_waits"]
 
         remaining_turns = max(1, 18 - turn)
+        is_koku_only_after = (
+            melds_count == 0
+            and after_detail.get("kokushi", 99) == c["shanten_after"]
+            and after_detail.get("regular", 99) > c["shanten_after"]
+        )
         if c["shanten_after"] == 0:
-            win_prob = min(0.72, (uk / 22.0) * (remaining_turns / 10.0) ** 0.65)
+            eff_uk_for_prob = float(uk)
+            if chiitoi_tanki_tile is not None and uk > 0:
+                w34_p = chiitoi_tanki_tile
+                w_vis_p = visible34[w34_p]
+                if w34_p >= 27:
+                    # 字牌単騎は他家が引き次第ほぼ切るため実戦和了率が枚数以上に非常に高い
+                    eff_uk_for_prob = 3.8 if w_vis_p == 2 else (4.4 if w_vis_p == 1 else 3.3)
+                else:
+                    wn_p = (w34_p % 9) + 1
+                    wb_p = (w34_p // 9) * 9
+                    if wn_p in (1, 9):
+                        suji_p = wb_p + (3 if wn_p == 1 else 5)
+                        eff_uk_for_prob = uk * (1.45 if suji_p in opp_discards34_all else 1.22)
+                    elif 4 <= wn_p <= 6:
+                        eff_uk_for_prob = uk * 0.58
+            win_prob = min(0.72, (eff_uk_for_prob / 22.0) * (remaining_turns / 10.0) ** 0.65)
+            if is_koku_only_after:
+                win_prob = max(win_prob, min(0.42, (uk / 14.0) * (remaining_turns / 10.0) ** 0.55))
         elif c["shanten_after"] == 1:
-            win_prob = min(0.45, (uk / 45.0) * (0.65 + 0.35 * (good_rate / 100.0)) * (remaining_turns / 12.0) ** 0.85)
+            if is_koku_only_after:
+                # 国士1シャンテンは受け入れ枚数が多く見えても最終待ちが1〜4枚になることが多いため過大評価を防止
+                win_prob = min(0.14, (uk / 160.0) * (remaining_turns / 12.0) ** 0.85)
+            else:
+                wait_factor = 0.55 + 0.45 * min(1.0, avg_waits / 8.0) if avg_waits > 0 else (0.60 + 0.40 * (good_rate / 100.0))
+                win_prob = min(0.38, (uk / 50.0) * wait_factor * (remaining_turns / 12.0) ** 0.85)
         elif c["shanten_after"] == 2:
-            win_prob = min(0.20, (uk / 80.0) * (remaining_turns / 14.0))
+            if is_koku_only_after:
+                win_prob = min(0.05, (uk / 240.0) * (remaining_turns / 14.0))
+            else:
+                win_prob = min(0.18, (uk / 84.0) * (remaining_turns / 14.0))
         else:
-            win_prob = max(0.01, 0.05 * (0.5 ** (c["shanten_after"] - 2)))
+            win_prob = max(0.01, 0.045 * (0.5 ** (c["shanten_after"] - 2)))
 
         # シャンテン戻しペナルティ＆シャンテン別受け入れ価値（テンパイの1枚と1シャンテンの1枚は価値が異なる）
         if shanten_diff > 0:
             if current_shanten == 0:
-                shanten_penalty = 1650.0 * shanten_diff
+                shanten_penalty = (2800.0 if est_points >= 16000 else 1650.0) * shanten_diff
             elif current_shanten == 1:
                 shanten_penalty = 680.0 * shanten_diff
             else:
@@ -789,7 +1265,7 @@ def evaluate_hand_with_ai(
         if t34 >= 27:
             is_val_honor = t34 in yakuhai_set
             seen_h = total_visible34[t34]
-            if counts34[t34] == 1:
+            if pre_count_t34 == 1:
                 if seen_h >= 3:
                     tile_keep_penalty = -35.0
                 elif seen_h == 2:
@@ -798,48 +1274,299 @@ def evaluate_hand_with_ai(
                     tile_keep_penalty = -5.0 if is_val_honor else -18.0
         else:
             n = (t34 % 9) + 1
-            if n in (1, 9) and counts34[t34] == 1:
+            if n in (1, 9) and pre_count_t34 == 1:
                 tile_keep_penalty = -12.0
-            elif n in (2, 8) and counts34[t34] == 1:
+            elif n in (2, 8) and pre_count_t34 == 1:
                 tile_keep_penalty = -4.0
             elif 3 <= n <= 7:
                 tile_keep_penalty = 12.0
 
-        is_discard_dora = (t34 in dora_tiles34) or aka
         if is_discard_dora and shanten_diff == 0:
             tile_keep_penalty += 210.0 if is_top_prize else 140.0
 
+        # ==================== 実践的な人間らしい戦略補正 ====================
+        strategy_adjust = 0.0
+        strategy_tags: List[str] = []
+
+        # (A) 国士無双ルート（9種9牌以上）
+        if koku_str >= 0.45 and melds_count == 0:
+            koku_after = after_detail.get("kokushi", 99)
+            koku_before = current_detail.get("kokushi", 99)
+            if koku_after <= koku_before:
+                # 国士シャンテンが維持される打牌なら通常手シャンテン戻しペナルティを無効化
+                shanten_penalty *= (1.0 - min(0.95, koku_str))
+            if t34 not in yaochu_set:
+                # 中張牌（2〜8）を切るのを最優先。特に危険な4〜6から先に処理
+                n_mid = (t34 % 9) + 1
+                mid_order = 55.0 if 4 <= n_mid <= 6 else (32.0 if n_mid in (3, 7) else 12.0)
+                if is_discard_dora:
+                    mid_order -= 18.0
+                strategy_adjust += (980.0 * koku_str) + mid_order
+                strategy_tags.append("国士ルート")
+            else:
+                if pre_count_t34 == 1:
+                    # 1枚しかない么九牌を切るのは国士ルートでは厳禁
+                    strategy_adjust -= 1450.0 * koku_str
+                elif pre_count_t34 >= 3:
+                    # 3枚以上ある么九牌の余剰切り
+                    strategy_adjust += (760.0 if middle_tiles_cnt == 0 else 240.0) * koku_str
+                    strategy_tags.append("国士ルート")
+                elif pre_count_t34 == 2:
+                    if strategy_plan["yaochu_pairs"] >= 2:
+                        # 么九対子が2組以上あるなら余剰対子から1枚切る（中張牌処理後）
+                        if middle_tiles_cnt == 0:
+                            # 場に多く見えている・安全な牌から処理
+                            seen_bonus = total_visible34[t34] * 22.0
+                            strategy_adjust += (680.0 * koku_str) + seen_bonus
+                            strategy_tags.append("国士ルート")
+                        else:
+                            strategy_adjust -= 220.0 * koku_str
+                    else:
+                        # 唯一の么九雀頭候補は温存
+                        strategy_adjust -= 720.0 * koku_str
+
+        # (B) 配牌・序盤・悪配牌からの染め手（混一色・清一色）決め打ちルート
+        if flush_str >= 0.50 and flush_suit is not None:
+            is_off_suit = (t34 < 27) and ((t34 // 9) != flush_suit)
+            is_target_suit = (t34 < 27) and ((t34 // 9) == flush_suit)
+            is_honor = (t34 >= 27)
+
+            if off_suit_cnt_before > 0:
+                if is_off_suit:
+                    # 他色牌切りに強力な染め手進行ボーナス
+                    closeness = max(0, 5 - off_suit_cnt_before)
+                    base_flush_bonus = (440.0 + closeness * 95.0) * flush_str
+                    # 孤立他色牌や危険中張他色牌を先に切り、ドラ他色牌は少し後回し
+                    n_off = (t34 % 9) + 1
+                    order_adj = 0.0
+                    if is_iso:
+                        order_adj += 75.0
+                    elif is_semi_iso:
+                        order_adj += 35.0
+                    if 4 <= n_off <= 6:
+                        order_adj += 28.0
+                    elif n_off in (3, 7):
+                        order_adj += 16.0
+                    if is_discard_dora:
+                        order_adj -= 75.0 if off_suit_cnt_before >= 2 else 30.0
+                    strategy_adjust += base_flush_bonus + order_adj
+                    # 配牌〜中盤（2〜4シャンテン）で他色ターツ/孤立を払う際のシャンテン戻しペナルティを大幅軽減
+                    if shanten_diff > 0 and current_shanten >= 2:
+                        shanten_penalty *= max(0.15, 1.0 - 0.82 * flush_str)
+                    elif shanten_diff > 0 and current_shanten == 1 and off_suit_cnt_before <= 2:
+                        shanten_penalty *= max(0.35, 1.0 - 0.58 * flush_str)
+                    strategy_tags.append("清一色狙い" if flush_kind == "chinitsu" else "混一色決め打ち")
+                else:
+                    # 他色牌が残っているのに染め色や字牌を切るのは抑制（ただしオタ風孤立切れ牌は軽め）
+                    pen = 240.0 * flush_str
+                    if is_honor and pre_count_t34 == 1 and t34 not in yakuhai_set and total_visible34[t34] >= 3:
+                        pen *= 0.35
+                    elif is_honor and pre_count_t34 >= 2 and t34 in yakuhai_set:
+                        pen *= 1.45
+                    elif is_target_suit and not is_iso:
+                        pen *= 1.25
+                    strategy_adjust -= pen
+            elif flush_kind == "chinitsu" and is_honor:
+                # 清一色移行：すでに他色ゼロで余剰字牌（特に孤立字牌）を切る加点
+                if pre_count_t34 == 1 and c["shanten_after"] >= 1:
+                    strategy_adjust += 210.0 * flush_str
+                    strategy_tags.append("清一色移行")
+
+        # (C) 七対子決め打ち・単騎待ち選び（字牌・端牌・地獄単騎・ドラ単騎）
+        if chii_str >= 0.50 and melds_count == 0:
+            chii_after = after_detail.get("chiitoitsu", 99)
+            chii_before = current_detail.get("chiitoitsu", 99)
+            if chii_after <= chii_before and shanten_diff > 0:
+                shanten_penalty *= max(0.2, 1.0 - 0.75 * chii_str)
+
+            if pre_count_t34 == 2:
+                # 既にある対子を崩すのを強く抑制（七対子本線）
+                strategy_adjust -= 360.0 * chii_str
+            elif pre_count_t34 >= 3:
+                # 暗刻を対子にほぐして七対子へ寄せる
+                if chii_after <= chii_before:
+                    strategy_adjust += 180.0 * chii_str
+                    strategy_tags.append("七対子ルート")
+            elif pre_count_t34 == 1:
+                # 七対子では中張牌(3〜7)の単騎より字牌・端牌・ドラを残すのが実戦セオリー
+                if t34 < 27:
+                    n_c = (t34 % 9) + 1
+                    if 4 <= n_c <= 6 and not is_discard_dora:
+                        strategy_adjust += 145.0 * chii_str
+                        strategy_tags.append("七対子・中張先切り")
+                    elif n_c in (3, 7) and not is_discard_dora:
+                        strategy_adjust += 95.0 * chii_str
+                    elif n_c in (1, 9):
+                        strategy_adjust -= 55.0 * chii_str
+                else:
+                    # 字牌は単騎待ち＆安牌として優秀なので温存
+                    if total_visible34[t34] <= 3:
+                        strategy_adjust -= 95.0 * chii_str
+
+            # 七対子テンパイ時の「残る単騎待ち牌」の質評価（地獄単騎・字牌・端牌・ドラ・スジひっかけ）
+            if chiitoi_tanki_tile is not None:
+                w34 = chiitoi_tanki_tile
+                w_vis = visible34[w34]  # 場に見えている枚数（自分の1枚は含まない）
+                w_is_dora = w34 in dora_tiles34
+                if w_vis >= 3:
+                    # 場に3枚切れ＝残り0枚（カラテン）は大幅減点
+                    strategy_adjust -= 580.0
+                elif w34 >= 27:
+                    if w_vis == 2:
+                        strategy_adjust += 340.0  # 地獄単騎（最高クラスの出アガリ率）
+                        strategy_tags.append("地獄単騎◎")
+                    elif w_vis == 1:
+                        strategy_adjust += 250.0  # 1枚切れ字牌単騎
+                        strategy_tags.append("字牌単騎◎")
+                    else:
+                        strategy_adjust += 145.0  # 生牌字牌単騎
+                        strategy_tags.append("字牌単騎")
+                else:
+                    wn = (w34 % 9) + 1
+                    wb = (w34 // 9) * 9
+                    if wn in (1, 9):
+                        suji_t = wb + (3 if wn == 1 else 5)
+                        if suji_t in opp_discards34_all:
+                            strategy_adjust += 220.0
+                            strategy_tags.append("スジ端単騎◎")
+                        else:
+                            strategy_adjust += 160.0
+                            strategy_tags.append("端牌単騎◎")
+                    elif wn in (2, 8):
+                        strategy_adjust += 75.0
+                    elif 4 <= wn <= 6 and not w_is_dora:
+                        strategy_adjust -= 85.0
+                if w_is_dora and w_vis < 3:
+                    strategy_adjust += 185.0
+                    strategy_tags.append("ドラ単騎")
+
+        # (D) 対々和・三暗刻ルート
+        if toitoi_str >= 0.55 and chii_str < 0.65 and koku_str < 0.6:
+            if pre_count_t34 >= 2:
+                strategy_adjust -= 130.0 * toitoi_str
+            elif is_iso and not is_discard_dora:
+                strategy_adjust += 95.0 * toitoi_str
+                if "対々和" in yaku_tags or "三暗刻" in yaku_tags:
+                    strategy_tags.append("対子手ルート")
+
+        # (E) 悪い配牌でのオリ気味・安牌抱え・危険中張牌先切り（スリム進行）
+        if def_slim_str >= 0.50:
+            is_safe_keeper = (
+                safety["is_genbutsu"]
+                or (t34 in opp_discards34_all)
+                or (t34 >= 27 and total_visible34[t34] >= 2)
+            )
+            if t34 >= 27:
+                # 悪い手では安牌となる字牌を不用意に先切りしない（特に切れ字牌・オタ風を安牌温存）
+                if pre_count_t34 == 1:
+                    if total_visible34[t34] >= 2 or t34 in opp_discards34_all:
+                        strategy_adjust -= 150.0 * def_slim_str
+                    elif t34 not in yakuhai_set:
+                        strategy_adjust -= 75.0 * def_slim_str
+            else:
+                n_s = (t34 % 9) + 1
+                if 4 <= n_s <= 6 and is_iso and not is_discard_dora:
+                    # 孤立4〜6を序盤〜中盤のうちに先切りして手牌をスリム化！
+                    strategy_adjust += 175.0 * def_slim_str
+                    strategy_tags.append("危険牌先切り")
+                elif n_s in (3, 7) and is_iso and not is_discard_dora:
+                    strategy_adjust += 130.0 * def_slim_str
+                    strategy_tags.append("スリム進行")
+                elif 4 <= n_s <= 6 and is_semi_iso and not is_discard_dora and current_shanten >= 4:
+                    strategy_adjust += 95.0 * def_slim_str
+                elif n_s in (1, 9) and pre_count_t34 == 1 and is_safe_keeper:
+                    strategy_adjust -= 55.0 * def_slim_str
+
+        # (F) 中盤通常手での「安牌1枚持ち（スリム進行）」微調整
+        elif slim_keep_safe and not has_riichi_threat and current_shanten in (1, 2):
+            is_safe_holder = (t34 in opp_discards34_all) or (t34 >= 27 and total_visible34[t34] >= 2)
+            if is_safe_holder and safe_tiles_in_hand <= 2 and pre_count_t34 == 1:
+                strategy_adjust -= 55.0 if score_situation == "leading" else 32.0
+            elif t34 < 27 and 4 <= ((t34 % 9) + 1) <= 6 and is_iso and not is_discard_dora and shanten_diff == 0:
+                strategy_adjust += 48.0 if score_situation == "leading" else 28.0
+                if score_situation == "leading":
+                    strategy_tags.append("安牌抱え")
+
+        # ==================== 押し引き・守備リスク計算（高打点押し対応） ====================
         deal_in_cost = 6800.0 if has_riichi_threat else 4200.0
         defense_loss = (safety["danger_pct"] / 100.0) * deal_in_cost
 
-        if has_riichi_threat and c["shanten_after"] >= 2:
-            defense_loss *= 1.55 if is_top_prize else 2.05
-        elif has_riichi_threat and c["shanten_after"] == 1 and est_points < 5200:
-            defense_loss *= 1.15 if is_top_prize else 1.48
-
         # ルールプロファイル補正（トップ取りMリーグ vs ラス回避）
-        value_mult = 1.24 if is_top_prize else 0.92
-        defense_loss *= 0.76 if is_top_prize else 1.24
+        value_mult = 1.24 if is_top_prize else 0.96
+        defense_loss *= 0.78 if is_top_prize else 1.20
         if not is_top_prize and turn >= 9 and c["shanten_after"] >= 1 and safety["danger_pct"] >= 10.0:
-            defense_loss += 35.0
+            defense_loss += 30.0
 
         # 点棒・局況＋AI雀風スタイルによる押し引き＆打点バイアス補正
         if score_situation == "leading":
-            defense_loss *= 1.18 if is_top_prize else 1.62
-            value_mult *= 0.96 if is_top_prize else 0.84
+            defense_loss *= 1.18 if is_top_prize else 1.58
+            value_mult *= 0.96 if is_top_prize else 0.85
         elif score_situation == "trailing":
-            defense_loss *= 0.62 if is_top_prize else 0.76
+            defense_loss *= 0.62 if is_top_prize else 0.75
             value_mult *= 1.34 if is_top_prize else 1.22
         elif score_situation == "dealer_attack":
-            defense_loss *= 0.76 if is_top_prize else 0.90
-            value_mult *= 1.22 if is_top_prize else 1.10
+            defense_loss *= 0.76 if is_top_prize else 0.88
+            value_mult *= 1.22 if is_top_prize else 1.12
 
         if ai_style == "speed_furo":
             uk_ev *= 1.14
             value_mult *= 0.92
         elif ai_style == "value_menzen":
-            value_mult *= 1.16
-            defense_loss *= 1.08
+            value_mult *= 1.18
+            defense_loss *= 0.96
+
+        # 他家リーチ／強い副露に対する「手牌打点・シャンテン別の現代麻雀押し引き補正」
+        is_high_value_push = False
+        if has_riichi_threat or threat_count > 0:
+            is_leading_safe = (score_situation == "leading" and not is_top_prize)
+            if c["shanten_after"] == 0:
+                if est_points >= haneman_thresh and uk >= 2:
+                    # 跳満・倍満・役満級のテンパイ → 強気に押し切り
+                    defense_loss *= 0.76 if is_leading_safe else 0.46
+                    strategy_adjust += 140.0 if is_leading_safe else 260.0
+                    is_high_value_push = True
+                elif est_points >= mangan_thresh and uk >= 3:
+                    # 満貫確定級のテンパイ → 良形はもちろん愚形でもある程度しっかり押す
+                    if uk >= 6:
+                        defense_loss *= 0.82 if is_leading_safe else 0.56
+                        strategy_adjust += 110.0 if is_leading_safe else 210.0
+                    else:
+                        defense_loss *= 0.90 if is_leading_safe else 0.68
+                        strategy_adjust += 50.0 if is_leading_safe else 125.0
+                    is_high_value_push = True
+                elif est_points >= 5200 and uk >= 6:
+                    # 5200点以上の良形テンパイ
+                    defense_loss *= 0.94 if is_leading_safe else 0.76
+                elif est_points < 3500 and uk <= 4 and has_riichi_threat:
+                    # 安手愚形テンパイは慎重
+                    defense_loss *= 1.12 if is_top_prize else 1.28
+            elif c["shanten_after"] == 1:
+                if est_points >= haneman_thresh and (uk >= 10 or good_rate >= 45.0):
+                    # 跳満以上の好形1シャンテン → 積極的に押す価値あり
+                    defense_loss *= 0.85 if is_leading_safe else 0.58
+                    strategy_adjust += 60.0 if is_leading_safe else 155.0
+                    is_high_value_push = True
+                elif est_points >= mangan_thresh and (uk >= 12 or good_rate >= 50.0):
+                    # 満貫以上の好形1シャンテン → 現実的に押し有利
+                    defense_loss *= 0.94 if is_leading_safe else 0.70
+                    strategy_adjust += 35.0 if is_leading_safe else 100.0
+                    is_high_value_push = True
+                elif est_points >= mangan_thresh and uk >= 6:
+                    # 満貫以上の普通1シャンテン → 中リスク牌までは押せる
+                    defense_loss *= 1.02 if is_leading_safe else 0.84
+                    is_high_value_push = True
+                elif has_riichi_threat and est_points < 5200:
+                    # 安手1シャンテンはリーチに対してオリ寄り
+                    defense_loss *= 1.15 if is_top_prize else 1.48
+            else:
+                if est_points >= 16000 and safety["danger_pct"] <= 10.0 and not is_leading_safe:
+                    # 倍満・役満級の2シャンテン（国士・清一色など）は中安全牌なら粘る
+                    defense_loss *= 0.88
+                elif has_riichi_threat:
+                    defense_loss *= 1.55 if is_top_prize else 2.05
+
+        if is_high_value_push and safety["danger_pct"] >= 6.0 and shanten_diff == 0:
+            strategy_tags.append("高打点押し" if est_points >= haneman_thresh else "満貫押し")
 
         attack_ev = (
             win_prob * (est_points * value_mult)
@@ -847,13 +1574,17 @@ def evaluate_hand_with_ai(
             + good_rate * 2.4
             + avg_waits * 14.0
             + open_yaku_adjust
+            + strategy_adjust
             - shanten_penalty
             - tile_keep_penalty
         )
         total_ev = attack_ev - defense_loss
 
         tags = []
-        if shanten_diff == 0 and uk == max_ukeire and max_ukeire > 0:
+        for stg in strategy_tags:
+            if stg not in tags:
+                tags.append(stg)
+        if shanten_diff == 0 and uk == max_ukeire and max_ukeire > 0 and koku_str < 0.7:
             tags.append("最大受け入れ")
         if good_rate >= 60.0 and c["shanten_after"] <= 1:
             tags.append("好形変化◎")
@@ -861,17 +1592,19 @@ def evaluate_hand_with_ai(
             tags.append("ドラ切り")
         elif dora_kept >= 2:
             tags.append(f"ドラ{dora_kept}温存")
-        tags.extend(yaku_tags[:2])
+        for yt in yaku_tags[:2]:
+            if yt not in tags:
+                tags.append(yt)
         if threat_count > 0:
             tags.append(safety["safety_tag"])
-        if shanten_diff > 0:
+        if shanten_diff > 0 and koku_str < 0.7 and not (flush_str >= 0.54 and t34 < 27 and flush_suit is not None and (t34 // 9) != flush_suit):
             tags.append("シャンテン戻し")
 
         c["est_points"] = est_points
         c["dora_kept"] = dora_kept
         c["safety"] = safety
         c["ev_score"] = round(total_ev, 1)
-        c["tags"] = tags
+        c["tags"] = tags[:5]
 
     candidates.sort(key=lambda x: -x["ev_score"])
 
@@ -888,14 +1621,55 @@ def evaluate_hand_with_ai(
             c["rank"] = idx + 1
 
     riichi_advice = None
-    is_menzen = (melds_count == 0) or (
-        open_melds is not None and not any(m.get("opened", True) for m in open_melds)
-    )
+    is_menzen = is_menzen_hand
     if current_shanten == 0 and is_menzen and candidates:
-        best_c = candidates[0]
+        best_c = next((c for c in candidates if c["shanten_after"] == 0), candidates[0])
         waits = best_c["ukeire_count"]
         pts = best_c["est_points"]
-        if is_top_prize:
+        best_detail = best_c.get("shanten_detail") or {}
+        is_kokushi_tenpai = (best_detail.get("kokushi") == 0)
+        is_chiitoi_tenpai = (best_detail.get("chiitoitsu") == 0 and best_detail.get("regular", 99) >= 1)
+
+        if is_kokushi_tenpai:
+            riichi_advice = {
+                "recommend_riichi": False,
+                "riichi_prob": 12.0,
+                "dama_prob": 88.0,
+                "reason": "国士無双テンパイはリーチすると他家が么九牌を止めてしまうため、ダマテンで出アガリ・ツモを狙うのがセオリーです。",
+            }
+        elif is_chiitoi_tenpai:
+            best_tags_set = set(best_c.get("tags", []))
+            is_great_tanki = bool(best_tags_set & {"地獄単騎◎", "字牌単騎◎", "スジ端単騎◎", "端牌単騎◎", "ドラ単騎"})
+            if pts >= 6400 and (not is_top_prize or score_situation == "leading" or is_great_tanki):
+                riichi_prob = 26.0 if score_situation == "leading" else 36.0
+                riichi_advice = {
+                    "recommend_riichi": False,
+                    "riichi_prob": round(riichi_prob, 1),
+                    "dama_prob": round(100.0 - riichi_prob, 1),
+                    "reason": f"七対子で既に推定{pts}点の高打点かつ出アガリ期待の高い単騎待ちのため、他家の警戒を招かないダマテンが有力です。",
+                }
+            elif is_great_tanki or waits >= 2:
+                riichi_prob = 74.0 if is_great_tanki else 62.0
+                if has_riichi_threat and pts < 4800 and not is_top_prize:
+                    riichi_prob -= 18.0
+                riichi_advice = {
+                    "recommend_riichi": riichi_prob >= 55.0,
+                    "riichi_prob": round(riichi_prob, 1),
+                    "dama_prob": round(100.0 - riichi_prob, 1),
+                    "reason": (
+                        "七対子の良質単騎（字牌・端牌・ドラ等）はリーチで一発・ツモ・裏ドラ2枚の満貫〜跳満アップを狙う期待値が非常に高いです。"
+                        if riichi_prob >= 55.0
+                        else "他家リーチに対して安手七対子で曲げると放銃リスクが高いため、ダマテンまたはオリも選択肢です。"
+                    ),
+                }
+            else:
+                riichi_advice = {
+                    "recommend_riichi": False,
+                    "riichi_prob": 30.0,
+                    "dama_prob": 70.0,
+                    "reason": "七対子の単騎待ちが薄い・中張牌のため、より出やすい字牌・端牌・ドラ単騎への待ち替えを視野に入れたダマテンが有力です。",
+                }
+        elif is_top_prize:
             is_dama_mangan = (pts >= 11000 and waits <= 4) or (pts >= 8000 and score_situation == "leading" and waits <= 5)
             if is_dama_mangan:
                 riichi_prob = 34.0 if score_situation == "leading" else 42.0
@@ -928,10 +1702,10 @@ def evaluate_hand_with_ai(
             is_dama_mangan = (
                 (pts >= 7700 and waits <= 5)
                 or (pts >= 6000 and score_situation == "leading")
-                or (pts >= 7700 and has_riichi_threat)
+                or (pts >= 11600 and has_riichi_threat and waits <= 6)
             )
             if is_dama_mangan:
-                riichi_prob = 20.0 if score_situation == "leading" else 30.0
+                riichi_prob = 20.0 if score_situation == "leading" else 32.0
                 riichi_advice = {
                     "recommend_riichi": False,
                     "riichi_prob": round(riichi_prob, 1),
@@ -941,13 +1715,17 @@ def evaluate_hand_with_ai(
                         "他家に警戒されないダマテンが有利です。"
                     ),
                 }
-            elif waits >= 6 or (waits >= 3 and pts < 7700 and (not has_riichi_threat or score_situation == "trailing")):
-                riichi_prob = min(94.0, 64.0 + waits * 2.4 + (6.0 if score_situation == "trailing" else 0.0) - (8.0 if has_riichi_threat else 0.0))
+            elif waits >= 6 or (waits >= 3 and (pts < 7700 or has_riichi_threat) and (not has_riichi_threat or score_situation == "trailing" or pts >= 7700)):
+                riichi_prob = min(94.0, 64.0 + waits * 2.4 + (6.0 if score_situation == "trailing" or pts >= 7700 else 0.0) - (6.0 if has_riichi_threat and pts < 7700 else 0.0))
                 riichi_advice = {
                     "recommend_riichi": True,
                     "riichi_prob": round(riichi_prob, 1),
                     "dama_prob": round(100.0 - riichi_prob, 1),
-                    "reason": f"【ラス回避】待ち枚数{waits}枚（{'良形先制' if waits >= 6 else '打点確保'}）のため、先制リーチで他家を下ろしつつ局収支を伸ばすのが有利です。",
+                    "reason": (
+                        f"【ラス回避】推定{pts}点の満貫級勝負手かつ待ち{waits}枚のため、追いかけリーチで主導権を奪う押しが有力です。"
+                        if has_riichi_threat and pts >= 7700
+                        else f"【ラス回避】待ち枚数{waits}枚（{'良形先制' if waits >= 6 else '打点確保'}）のため、先制リーチで他家を下ろしつつ局収支を伸ばすのが有利です。"
+                    ),
                 }
             else:
                 riichi_prob = max(14.0, 36.0 - (16.0 if has_riichi_threat else 0.0))
@@ -966,7 +1744,13 @@ def evaluate_hand_with_ai(
             riichi_advice["riichi_ev_diff"] = ev_diff
             riichi_advice["dama_ev_diff"] = round(-ev_diff, 1)
 
-    commentary = generate_ai_commentary(candidates, current_shanten, has_riichi_threat, rule_profile=rule_profile)
+    commentary = generate_ai_commentary(
+        candidates,
+        current_shanten,
+        has_riichi_threat,
+        rule_profile=rule_profile,
+        strategy_plan=strategy_plan,
+    )
     focus_advices = generate_six_focus_advices(
         counts34=counts34,
         candidates=candidates,
@@ -984,6 +1768,7 @@ def evaluate_hand_with_ai(
         "rule_meta": RULE_PROFILES[rule_profile],
         "current_shanten": current_shanten,
         "current_detail": base_analysis["current_detail"],
+        "strategy_plan": strategy_plan,
         "candidates": candidates,
         "best_choice": candidates[0] if candidates else None,
         "riichi_advice": riichi_advice,
@@ -1057,6 +1842,15 @@ def decide_ai_meld_call(
     if current_sh <= 0 and melds_cnt == 0:
         return None
 
+    # 国士無双ルート（9種9牌以上・門前）は鳴くと国士が消滅するため絶対に鳴かない
+    unique_yaochu = sum(1 for idx in YAOCHU_INDICES if counts34[idx] >= 1)
+    if melds_cnt == 0 and unique_yaochu >= 9:
+        return None
+
+    # 七対子1シャンテン以上（対子5組以上・通常手3シャンテン以上）は原則門前維持（染め手/トイトイ高打点除く）
+    pair_cnt_hand = sum(1 for i in range(34) if counts34[i] >= 2)
+    is_chiitoi_leaning = (melds_cnt == 0 and pair_cnt_hand >= 5 and current_sh >= 1)
+
     yakuhai_set = {27 + round_wind, 27 + seat_wind, 31, 32, 33}
     dora_tiles34 = [get_dora_tile34(d // 4) for d in dora_indicators136]
     vis34 = visible34 if visible34 is not None else [0] * 34
@@ -1083,7 +1877,7 @@ def decide_ai_meld_call(
     )
 
     # タンヤオ適合チェック（副露に么九牌がなく、手牌の么九牌が処理可能な枚数）
-    yaochu_indices = {0, 8, 9, 17, 18, 26, 27, 28, 29, 30, 31, 32, 33}
+    yaochu_indices = YAOCHU_SET
     meld_has_yaochu = any(
         any(t["tile34"] in yaochu_indices for t in m.get("tiles", []))
         for m in melds
@@ -1096,7 +1890,7 @@ def decide_ai_meld_call(
         and t34 not in yaochu_indices
     )
 
-    # 混一色・清一色（染め手）チェック
+    # 混一色・清一色（染め手）チェック（配牌・序盤の悪配牌混一色シフトにも対応）
     full34 = list(counts34)
     for m in melds:
         for t in m.get("tiles", [])[:3]:
@@ -1111,10 +1905,12 @@ def decide_ai_meld_call(
         for t in m.get("tiles", [])
         if t["tile34"] < 27
     }
+    honitsu_min_tiles = 9 if (ai_style == "speed_furo" or current_sh >= 3 or has_live_yakuhai_pair or total_dora >= 1) else 10
     can_aim_honitsu = (
         len(meld_suits) <= 1
         and (not meld_suits or best_suit in meld_suits)
-        and honitsu_tiles >= (10 if ai_style != "speed_furo" else 9)
+        and suit_totals[best_suit] >= 5
+        and honitsu_tiles >= honitsu_min_tiles
         and (t34 >= 27 or (t34 // 9) == best_suit)
     )
 
@@ -1126,10 +1922,23 @@ def decide_ai_meld_call(
     # 終盤ケイテン（形式聴牌）
     is_late_keiten = (turn >= 12) and (not has_riichi_threat or score_situation != "leading")
 
-    # リーチ者への守備ブレーキ：リーチに対して遠い安い手からは仕掛けない（ラス回避ではさらに厳格）
+    # 満貫以上の高打点仕掛け見込みがあるか（混一色＋役牌/ドラ、トイトイ＋ドラ、ドラ3以上）
+    has_high_value_call_potential = (
+        (can_aim_honitsu and (has_yakuhai_meld or has_live_yakuhai_pair or t34 in yakuhai_set or total_dora >= 1 or honitsu_tiles >= 11))
+        or (can_aim_toitoi and (has_yakuhai_meld or total_dora >= 1))
+        or total_dora >= 3
+    )
+
+    # リーチ者への守備ブレーキ：リーチに対して遠い安い手からは仕掛けない（満貫級の高打点押し仕掛けは例外）
     rp = normalize_rule_profile(rule_profile)
-    if has_riichi_threat and current_sh >= 2 and total_dora < (2 if rp == "top_prize" else 3) and not is_late_keiten:
+    if has_riichi_threat and current_sh >= 2 and not has_high_value_call_potential and total_dora < (2 if rp == "top_prize" else 3) and not is_late_keiten:
         if ai_style != "speed_furo" or current_sh >= 3 or rp == "last_avoid":
+            return None
+
+    # ラス目（trailing）では序盤〜中盤のドラなし安手（1000点）仕掛けを控えて打点を追う
+    if score_situation == "trailing" and melds_cnt == 0 and total_dora == 0 and turn <= 10:
+        is_double_wind_call = (t34 == 27 + round_wind and t34 == 27 + seat_wind)
+        if not can_aim_honitsu and not can_aim_toitoi and not is_double_wind_call:
             return None
 
     # トップ取り(Mリーグ)では門前リーチの高打点価値が高いため、0ドラ安い序盤仕掛けをやや抑える
@@ -1151,36 +1960,47 @@ def decide_ai_meld_call(
         counts34[t34] += 2
 
         should_pon = False
-        if is_yakuhai_pon:
-            # 役牌は人間同様積極的にポン（連風・ドラ絡み・1シャンテン以下は高確率でポン）
+        # 七対子本線のときは、染め手・トイトイ・役牌ドラ以外は安易にポンしない
+        if is_chiitoi_leaning and not (can_aim_honitsu or can_aim_toitoi or (is_yakuhai_pon and total_dora >= 1)):
+            should_pon = False
+        elif is_yakuhai_pon:
+            # 役牌は人間同様積極的にポン（連風・ドラ絡み・染め手移行・トップ目局消化はさらに積極的）
             if after_sh <= 1 and after_sh <= current_sh:
                 should_pon = True
-            elif after_sh == 2 and after_sh < current_sh and (ai_style != "value_menzen" or total_dora >= 1 or is_double_wind):
+            elif after_sh == 2 and after_sh < current_sh and (
+                ai_style != "value_menzen" or total_dora >= 1 or is_double_wind or can_aim_honitsu or score_situation == "leading"
+            ):
                 should_pon = True
-            elif after_sh == 3 and (is_double_wind or (ai_style == "speed_furo" and total_dora >= 2 and after_sh < current_sh)):
+            elif after_sh == 3 and (is_double_wind or can_aim_honitsu or (ai_style == "speed_furo" and total_dora >= 2 and after_sh < current_sh)):
+                should_pon = True
+        elif can_aim_honitsu:
+            # 染め手ポン（混一色・清一色：悪配牌からの染め手仕掛けも含む）
+            if after_sh <= 1 and after_sh <= current_sh:
+                should_pon = True
+            elif after_sh <= 2 and (after_sh < current_sh or honitsu_tiles >= 10) and (
+                melds_cnt >= 1 or honitsu_tiles >= 10 or has_live_yakuhai_pair or total_dora >= 1
+            ):
+                should_pon = True
+            elif after_sh == 3 and honitsu_tiles >= 10 and (t34 >= 27 or total_dora >= 1) and after_sh < current_sh:
                 should_pon = True
         elif has_yakuhai_meld:
             # すでに役牌確定済みならシャンテン進行でポン
-            if after_sh < current_sh and after_sh <= (2 if ai_style == "speed_furo" else 1):
+            if after_sh < current_sh and after_sh <= (2 if ai_style == "speed_furo" or score_situation == "leading" else 1):
                 should_pon = True
             elif after_sh == 0 and after_uk >= 2:
-                should_pon = True
-        elif can_aim_honitsu:
-            # 染め手ポン（混一色・清一色）
-            if after_sh < current_sh and after_sh <= (2 if melds_cnt >= 1 or honitsu_tiles >= 10 else 1):
                 should_pon = True
         elif can_aim_toitoi:
             # 対々和ポン
             if after_sh < current_sh and after_sh <= 1:
                 should_pon = True
-            elif melds_cnt >= 1 and after_sh <= 2 and after_sh < current_sh:
+            elif (melds_cnt >= 1 or pairs_and_trips >= 5) and after_sh <= 2 and after_sh < current_sh:
                 should_pon = True
         elif is_tanyao_pon:
-            # 喰いタンポン
+            # 喰いタンポン（トップ目の局消化も積極的）
             if after_sh == 0 and after_uk >= 2:
                 should_pon = True
             elif after_sh < current_sh and after_sh == 1:
-                if total_dora >= 1 or melds_cnt >= 1 or (ai_style == "speed_furo" and (turn >= 5 or score_situation in ("leading", "dealer_attack"))):
+                if total_dora >= 1 or melds_cnt >= 1 or score_situation == "leading" or (ai_style == "speed_furo" and (turn >= 5 or score_situation == "dealer_attack")):
                     should_pon = True
             elif after_sh < current_sh and after_sh == 2 and total_dora >= 2:
                 should_pon = True
@@ -1188,7 +2008,7 @@ def decide_ai_meld_call(
             # 役牌バック（後付け）ポン
             if after_sh == 0 and after_uk >= 2:
                 should_pon = True
-            elif after_sh < current_sh and after_sh == 1 and (total_dora >= 2 or (ai_style == "speed_furo" and total_dora >= 1)):
+            elif after_sh < current_sh and after_sh == 1 and (total_dora >= 2 or (ai_style == "speed_furo" and total_dora >= 1) or score_situation == "leading"):
                 should_pon = True
         elif is_late_keiten and after_sh == 0 and after_uk >= 2:
             should_pon = True
@@ -1201,6 +2021,8 @@ def decide_ai_meld_call(
 
     # 2. チー判定（上家からの数牌のみ。最善のチー組み合わせを選択）
     if from_seat_rel == 3 and t34 < 27:
+        if is_chiitoi_leaning and not can_aim_honitsu:
+            return None
         suit_base = (t34 // 9) * 9
         n = t34 % 9
         patterns = []
@@ -1236,26 +2058,29 @@ def decide_ai_meld_call(
             is_gukei_chi = (abs(a34 - b34) == 2) or (n in (0, 2, 6, 8) and abs(a34 - b34) == 1 and (a34 % 9 in (0, 7) or b34 % 9 in (1, 8)))
             chi_valid = False
 
-            if has_yakuhai_meld:
+            if can_aim_honitsu and (t34 // 9) == best_suit:
+                # 染め手（混一色・清一色）のチー（急所解消や他色整理を伴う実践的な鳴き）
+                if after_sh <= 1:
+                    chi_valid = True
+                elif after_sh == 2 and (melds_cnt >= 1 or honitsu_tiles >= 10 or (honitsu_tiles >= 9 and is_gukei_chi and (has_live_yakuhai_pair or total_dora >= 1))):
+                    chi_valid = True
+            elif has_yakuhai_meld:
                 # 役牌確定済みのチー（実戦で非常に多い）
                 if after_sh == 0 and after_uk >= 2:
                     chi_valid = True
-                elif after_sh == 1 and after_uk >= 5 and (melds_cnt >= 1 or is_gukei_chi or ai_style != "value_menzen" or turn >= 7):
+                elif after_sh == 1 and after_uk >= 5 and (melds_cnt >= 1 or is_gukei_chi or ai_style != "value_menzen" or turn >= 7 or score_situation == "leading"):
                     chi_valid = True
-                elif after_sh == 2 and melds_cnt >= 1 and is_gukei_chi and ai_style == "speed_furo":
-                    chi_valid = True
-            elif can_aim_honitsu and (t34 // 9) == best_suit:
-                # 染め手（混一色・清一色）のチー
-                if after_sh <= 1 or (after_sh == 2 and melds_cnt >= 1 and honitsu_tiles >= 10):
+                elif after_sh == 2 and melds_cnt >= 1 and is_gukei_chi and (ai_style == "speed_furo" or score_situation == "leading"):
                     chi_valid = True
             elif chi_tanyao_ok:
-                # 喰いタンチー（現代麻雀基準：テンパイ取り・ドラ絡み急所・速攻型）
-                if after_sh == 0 and after_uk >= 2 and (total_dora >= 1 or melds_cnt >= 1 or turn >= 7 or ai_style == "speed_furo"):
+                # 喰いタンチー（現代麻雀基準：テンパイ取り・ドラ絡み急所・速攻型・トップ目局消化）
+                if after_sh == 0 and after_uk >= 2 and (total_dora >= 1 or melds_cnt >= 1 or turn >= 7 or ai_style == "speed_furo" or score_situation == "leading"):
                     chi_valid = True
                 elif after_sh == 1 and after_uk >= 7:
                     if (
                         (total_dora >= 1 and (is_gukei_chi or melds_cnt >= 1 or ai_style != "value_menzen"))
                         or (melds_cnt >= 1 and after_uk >= 8)
+                        or (score_situation == "leading" and is_gukei_chi)
                         or (ai_style == "speed_furo" and is_gukei_chi and turn >= 6)
                     ):
                         chi_valid = True
@@ -1334,6 +2159,7 @@ def generate_ai_commentary(
     current_shanten: int,
     has_riichi_threat: bool,
     rule_profile: str = "last_avoid",
+    strategy_plan: Optional[Dict[str, Any]] = None,
 ) -> str:
     if not candidates:
         return "打牌候補がありません。"
@@ -1350,7 +2176,15 @@ def generate_ai_commentary(
         f"{rule_prefix} AI最推奨は **打{top_name}**（推奨度 {top['ai_prob']}%）です。"
     ]
 
-    if has_riichi_threat and top["safety"]["danger_pct"] <= 3.5 and top["is_shanten_back"]:
+    top_tags = set(top.get("tags", []))
+    if strategy_plan and strategy_plan.get("summary") and strategy_plan.get("primary_mode") != "standard":
+        parts.append(f"【構想：{strategy_plan['label']}】{strategy_plan['summary']}")
+
+    if has_riichi_threat and ("高打点押し" in top_tags or "満貫押し" in top_tags):
+        parts.append(
+            f"他家リーチに対し、推定 **{top['est_points']}点** の勝負手（{shanten_label}・{types}種{uk}枚）と見合うため、危険度 {top['safety']['danger_pct']}% の **{top_name}** を押す選択が局収支で優位です。"
+        )
+    elif has_riichi_threat and top["safety"]["danger_pct"] <= 3.5 and top["is_shanten_back"]:
         parts.append(
             f"他家のリーチ・仕掛けに対し、手牌の価値とリスクを比較して安全度の高い **{top_name}（{top['safety']['safety_tag']}・危険度{top['safety']['danger_pct']}%）** でオリ・迂回を選択しています。"
         )
@@ -1696,6 +2530,10 @@ def evaluate_user_meld_decision(
     seat_wind: int,
     user_action: str,
     rule_profile: str = "last_avoid",
+    turn: int = 6,
+    visible34: Optional[List[int]] = None,
+    has_riichi_threat: bool = False,
+    score_situation: str = "flat",
 ) -> Dict[str, Any]:
     """
     対局中にユーザーがポン/チー/スルーを選択した際の鳴き判断レビューを生成する
@@ -1708,6 +2546,10 @@ def evaluate_user_meld_decision(
         dora_indicators136=dora_indicators136,
         round_wind=round_wind,
         seat_wind=seat_wind,
+        turn=turn,
+        visible34=visible34,
+        has_riichi_threat=has_riichi_threat,
+        score_situation=score_situation,
         rule_profile=rule_profile,
     )
     ai_action = ai_rec["type"] if ai_rec else "skip"
@@ -1797,7 +2639,19 @@ def evaluate_meld_options_for_coach(
         rule_profile=rule_profile,
     )
     ai_rec_type = ai_rec["type"] if ai_rec else "skip"
-    ai_rec_consume = set(ai_rec.get("consume_ids", [])) if ai_rec else set()
+    ai_rec_consume = set(ai_rec.get("meld_tile_ids", [])) if ai_rec else set()
+
+    # 国士無双進行中・染め手方向の確認（コーチ解説用）
+    unique_yaochu_coach = sum(1 for idx in YAOCHU_INDICES if counts34[idx] >= 1)
+    is_kokushi_keep = (melds_cnt == 0 and unique_yaochu_coach >= 9)
+    full34_c = list(counts34)
+    for m in melds:
+        for t in m.get("tiles", [])[:3]:
+            full34_c[t["tile34"]] += 1
+    suit_totals_c = [sum(full34_c[s * 9 : s * 9 + 9]) for s in range(3)]
+    best_suit_c = max(range(3), key=lambda s: suit_totals_c[s])
+    honitsu_tiles_c = suit_totals_c[best_suit_c] + sum(full34_c[27:34])
+    is_honitsu_call = (honitsu_tiles_c >= 9 and suit_totals_c[best_suit_c] >= 5 and (t34 >= 27 or (t34 // 9) == best_suit_c))
 
     # すでに副露に役牌・タンヤオ系があるか判定
     has_confirmed_yaku = any(
@@ -1809,9 +2663,11 @@ def evaluate_meld_options_for_coach(
 
     # 基準となるスルー（門前維持）の評価値
     skip_score = 0.0
+    if is_kokushi_keep:
+        skip_score += 240.0  # 国士無双ルート維持
     if melds_cnt == 0 and base_sh <= 1:
         skip_score += 85.0  # 門前リーチの価値
-    if has_riichi_threat and base_sh >= 1:
+    if has_riichi_threat and base_sh >= 1 and not (is_honitsu_call and dora_cnt >= 1):
         skip_score += 110.0  # 他家リーチに対する守備力維持
     if rule_profile == "top_prize" and melds_cnt == 0:
         skip_score += 25.0  # トップ取りは門前高打点の価値がやや上昇
@@ -1930,14 +2786,21 @@ def evaluate_meld_options_for_coach(
     best = options[0]
 
     if best["action"] == "skip":
+        if is_kokushi_keep:
+            skip_why = "国士無双ルート（么九牌9種以上）を維持するため"
+        elif has_riichi_threat:
+            skip_why = "他家リーチ警戒・守備力維持のため"
+        else:
+            skip_why = "門前リーチの打点と守備力を優先するため"
         summary = (
             f"【{tile_name}】は **スルー推奨 ({best['ai_prob']}%)**。"
-            f"{'他家リーチ警戒・守備力維持のため' if has_riichi_threat else '門前リーチの打点と守備力を優先するため'}無理に仕掛けない方が有利です。"
+            f"{skip_why}無理に仕掛けない方が有利です。"
         )
     else:
         sh_txt = "聴牌" if best["shanten_after"] <= 0 else f"{best['shanten_after']}向聴"
+        honitsu_note = "（混一色ルート加速）" if is_honitsu_call else ""
         summary = (
-            f"【{tile_name}】は **{best['label']} 推奨 ({best['ai_prob']}%)**。"
+            f"【{tile_name}】は **{best['label']} 推奨 ({best['ai_prob']}%)**{honitsu_note}。"
             f"仕掛けることで **{sh_txt}** へ前進し、期待値が +{max(0, int(best['ev_diff']))} 向上します。"
         )
 
