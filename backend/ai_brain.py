@@ -888,7 +888,10 @@ def evaluate_hand_with_ai(
             c["rank"] = idx + 1
 
     riichi_advice = None
-    if current_shanten == 0 and melds_count == 0 and candidates:
+    is_menzen = (melds_count == 0) or (
+        open_melds is not None and not any(m.get("opened", True) for m in open_melds)
+    )
+    if current_shanten == 0 and is_menzen and candidates:
         best_c = candidates[0]
         waits = best_c["ukeire_count"]
         pts = best_c["est_points"]

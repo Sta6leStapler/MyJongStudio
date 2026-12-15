@@ -509,6 +509,7 @@ body {
 .board-meld-corner {
   width: 146px;
   height: 146px;
+  flex-shrink: 0;
   display: flex;
   padding: 4px;
   overflow: hidden;
@@ -588,6 +589,8 @@ body {
   align-items: center;
   justify-content: center;
   position: relative;
+  flex-shrink: 0;
+  overflow: hidden;
 }
 
 .river-slot-top,
@@ -637,6 +640,8 @@ body {
 .center-info-box {
   width: 218px;
   height: 218px;
+  flex-shrink: 0;
+  overflow: hidden;
   background: radial-gradient(circle, #122921 0%, #091511 100%);
   border: 2px solid var(--border-gold);
   border-radius: 14px;
@@ -4742,7 +4747,7 @@ body.ui-mobile .btn.btn-xs {
   font-size: 0.7rem;
 }
 
-/* 共通グリッド1カラム化 */
+/* 共通グリッド1カラム化（minmax(0, 1fr)で子要素の幅増加による右ズレ・はみ出しを完全防止） */
 body.ui-mobile .diag-courses-grid,
 body.ui-mobile .diag-report-grid,
 body.ui-mobile .match-layout,
@@ -4750,8 +4755,17 @@ body.ui-mobile .nanikiru-layout,
 body.ui-mobile .efficiency-layout,
 body.ui-mobile .rr-layout,
 body.ui-mobile .paifu-turn-detail-grid {
-  grid-template-columns: 1fr !important;
+  grid-template-columns: minmax(0, 1fr) !important;
   gap: 8px;
+  width: 100%;
+  max-width: 100%;
+}
+
+body.ui-mobile .table-container {
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 body.ui-mobile .diag-hero-header {
@@ -4973,6 +4987,8 @@ body.ui-mobile .player-header {
   gap: 4px;
   flex-wrap: nowrap;
   min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   align-items: center;
 }
 
@@ -5244,17 +5260,23 @@ body.ui-mobile.ui-mobile-square .large-hand .mj-tile {
 
 /* ==================== 縦画面スマホ専用 (body.ui-mobile-portrait) ==================== */
 
-/* 縦画面対局: 上家(左)と下家(右)を固定高さ2列バーにして中央4方向河の上に配置 */
+/* 縦画面対局: minmax(0, 1fr)で固定し打牌ごとのトースト変化で盤面が右へズレるのを完全防止 */
 body.ui-mobile.ui-mobile-portrait .table-middle-zone {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) !important;
   gap: 4px;
   align-items: center;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
 }
 
 body.ui-mobile.ui-mobile-portrait .seat-left,
 body.ui-mobile.ui-mobile-portrait .seat-right {
   min-height: 0;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
   height: 24px;
   flex-direction: row;
   justify-content: space-between;
@@ -5279,6 +5301,8 @@ body.ui-mobile.ui-mobile-portrait .vertical-header {
 body.ui-mobile.ui-mobile-portrait .center-arena-scaler {
   grid-column: 1 / -1;
   grid-row: 2;
+  justify-self: center;
+  max-width: 100%;
 }
 
 /* 縦画面手牌: 13枚+1枚を横一列（解像度に応じて動的サイズ調整） */

@@ -348,6 +348,76 @@ class LocalMatchGame:
 
         return sorted(hand[:13]), pool, target
 
+    def _is_menzen(self, seat: int) -> bool:
+        """暗槓のみの副露であれば門前（リーチ可能）と判定する"""
+        return not any(m.get("opened", True) for m in self.melds[seat])
+
+    def _get_waiting_tiles34(self, counts34: List[int], melds_cnt: int) -> set:
+        waits = set()
+        for w in range(34):
+            if counts34[w] < 4:
+                counts34[w] += 1
+                if calculate_shanten(counts34, melds_cnt) == -1:
+                    waits.add(w)
+                counts34[w] -= 1
+        return waits
+
+    def _can_riichi_ankan(self, seat: int, tile34: int) -> bool:
+        """
+        リーチ中の暗槓が日本麻雀ルール上合法か厳密判定する：
+        1. 直前にツモった牌による暗槓であること（送りカン禁止）
+        2. 暗槓の前後で待ち牌の集合が一切変わらないこと
+        3. どの待ちで和了した際も、当該牌が順子の一部として解釈される面子構成変化がないこと
+        """
+        if self.last_drawn_tile is None or (self.last_drawn_tile // 4) != tile34:
+            return False
+
+        melds_cnt = len(self.melds[seat])
+        hand_before = list(self.hands[seat])
+        if self.last_drawn_tile in hand_before:
+            hand_before.remove(self.last_drawn_tile)
+        else:
+            return False
+
+        before_c34 = tiles136_to_counts34(hand_before)
+        if before_c34[tile34] != 3:
+            return False
+
+        before_waits = self._get_waiting_tiles34(before_c34, melds_cnt)
+        if not before_waits:
+            return False
+
+        after_c34 = tiles136_to_counts34(self.hands[seat])
+        if after_c34[tile34] < 4:
+            return False
+        after_c34[tile34] -= 4
+        after_waits = self._get_waiting_tiles34(after_c34, melds_cnt + 1)
+
+        if after_waits != before_waits:
+            return False
+
+        # 数牌の場合：待ち牌で和了した手牌に「tile34を含む順子」を切り出しても和了形が成立するなら面子構成変化あり（不可）
+        if tile34 < 27:
+            suit_base = (tile34 // 9) * 9
+            idx_in_suit = tile34 % 9
+            seq_starts = [s for s in (idx_in_suit - 2, idx_in_suit - 1, idx_in_suit) if 0 <= s <= 6]
+            for w in before_waits:
+                test_c34 = list(before_c34)
+                test_c34[w] += 1
+                for st in seq_starts:
+                    a, b, c = suit_base + st, suit_base + st + 1, suit_base + st + 2
+                    if test_c34[a] >= 1 and test_c34[b] >= 1 and test_c34[c] >= 1:
+                        test_c34[a] -= 1
+                        test_c34[b] -= 1
+                        test_c34[c] -= 1
+                        if calculate_shanten(test_c34, melds_cnt + 1) == -1:
+                            return False
+                        test_c34[a] += 1
+                        test_c34[b] += 1
+                        test_c34[c] += 1
+
+        return True
+
     def _max_kyoku(self) -> int:
         return 4 if self.match_mode == "tonpu" else 8
 
@@ -727,6 +797,9 @@ class LocalMatchGame:
                     ai_style=self.seat_ai_styles.get(seat, "balanced"),
                 )
                 if kan_dec:
+                    if kan_dec["kan_type"] == "ankan" and self.is_riichi[seat] and not self._can_riichi_ankan(seat, kan_dec["tile34"]):
+                        kan_dec = None
+                if kan_dec:
                     if not self._execute_ai_self_kan(seat, kan_dec["kan_type"], kan_dec["tile34"]):
                         return
                     continue
@@ -753,7 +826,7 @@ class LocalMatchGame:
                 discard_tid = best_cand["tile"]["id"] if best_cand else self.hands[seat][-1]
                 declare_riichi = (
                     not self.is_riichi[seat]
-                    and len(self.melds[seat]) == 0
+                    and self._is_menzen(seat)
                     and self.scores[seat] >= 1000
                     and len(self.live_wall) >= 4
                     and best_cand is not None
@@ -901,7 +974,7 @@ class LocalMatchGame:
         self.hands[seat].remove(discard_tid)
         self.hands[seat].sort()
 
-        actual_riichi = bool(declare_riichi and not self.is_riichi[seat] and len(self.melds[seat]) == 0 and self.scores[seat] >= 1000)
+        actual_riichi = bool(declare_riichi and not self.is_riichi[seat] and self._is_menzen(seat) and self.scores[seat] >= 1000)
         if actual_riichi:
             self.is_riichi[seat] = True
             self.riichi_turn[seat] = len(self.discards[seat])
@@ -1073,6 +1146,9 @@ class LocalMatchGame:
 
         for t34 in range(34):
             if c34[t34] == 4:
+                # リーチ中は待ち・面子構成が変わらないツモ牌暗槓のみ許可（それ以外はポップアップを出さない）
+                if self.is_riichi[0] and not self._can_riichi_ankan(0, t34):
+                    continue
                 tiles_4 = [t for t in self.hands[0] if t // 4 == t34]
                 options.append({
                     "kan_type": "ankan",
@@ -1869,7 +1945,7 @@ class LocalMatchGame:
 
             self_kan_options = self._get_user_self_kan_options()
 
-            if not self.is_riichi[0] and len(self.melds[0]) == 0 and self.scores[0] >= 1000 and len(self.live_wall) >= 4:
+            if not self.is_riichi[0] and self._is_menzen(0) and self.scores[0] >= 1000 and len(self.live_wall) >= 4:
                 for c in coach_analysis.get("candidates", []):
                     if c["shanten_after"] == 0 and c["ukeire_count"] > 0:
                         riichi_discard_ids.append(c["tile"]["id"])
