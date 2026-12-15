@@ -955,6 +955,14 @@ def evaluate_hand_with_ai(
                     "reason": f"【ラス回避】待ち{waits}枚の愚形かつ{'他家リーチ警戒・' if has_riichi_threat else ''}放銃リスクを抑えるため、ダマテン・手変わり待ちが有力です。",
                 }
 
+        if riichi_advice is not None:
+            rp = float(riichi_advice["riichi_prob"])
+            dp = float(riichi_advice["dama_prob"])
+            # リーチ vs ダマの期待値差（ダマ基準のEV差）を付与
+            ev_diff = round((rp - dp) * 2.5, 1)
+            riichi_advice["riichi_ev_diff"] = ev_diff
+            riichi_advice["dama_ev_diff"] = round(-ev_diff, 1)
+
     commentary = generate_ai_commentary(candidates, current_shanten, has_riichi_threat, rule_profile=rule_profile)
     focus_advices = generate_six_focus_advices(
         counts34=counts34,

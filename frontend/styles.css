@@ -4095,6 +4095,259 @@ button,
   color: #fff;
 }
 
+/* ==================== 本格副露面子（鳴き牌の横向き表示・暗槓裏牌・右下配置） ==================== */
+.meld-group,
+.ai-meld-box {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 1.5px;
+}
+
+.meld-back-wrapper {
+  display: inline-flex;
+  align-items: flex-end;
+}
+
+.meld-back-tile {
+  width: 24px;
+  height: 34px;
+  background: linear-gradient(180deg, #f59e0b 0%, #d97706 75%, #92400e 100%);
+  border: 1px solid #fef3c7;
+  border-bottom: 3px solid #78350f;
+  border-radius: 4px;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.45);
+}
+
+.ai-meld-box .meld-back-tile {
+  width: 20px;
+  height: 28px;
+}
+
+.meld-called-sideways {
+  display: inline-flex;
+  align-items: flex-end;
+  justify-content: center;
+  width: 34px;
+  height: 26px;
+  margin: 0 1px;
+  overflow: visible;
+}
+
+.meld-called-sideways .meld-sideways-tile {
+  transform: rotate(-90deg);
+  transform-origin: center center;
+}
+
+.ai-meld-box .meld-called-sideways {
+  width: 30px;
+  height: 22px;
+}
+
+body.ui-mobile .meld-group .meld-called-sideways {
+  width: 25px;
+  height: 19px;
+}
+
+body.ui-mobile .meld-group .meld-back-tile {
+  width: 18px;
+  height: 25px;
+}
+
+body.ui-mobile .ai-meld-box .meld-called-sideways {
+  width: 22px;
+  height: 16px;
+}
+
+body.ui-mobile .ai-meld-box .meld-back-tile {
+  width: 16px;
+  height: 22px;
+}
+
+/* ==================== 悪手再現モーダル内・実戦4方向ミニ麻雀卓 ==================== */
+.mr-mini-board {
+  background: var(--table-felt);
+  border: 2px solid #4a3a22;
+  border-radius: 12px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  box-shadow: inset 0 0 26px rgba(0, 0, 0, 0.6);
+}
+
+.mr-board-seat {
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 8px;
+  padding: 5px 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.mr-board-top {
+  align-items: center;
+}
+
+.mr-board-middle {
+  display: grid;
+  grid-template-columns: 1fr 142px 1fr;
+  gap: 6px;
+  align-items: stretch;
+}
+
+.mr-board-center {
+  background: radial-gradient(circle, #122921 0%, #091511 100%);
+  border: 1.5px solid var(--border-gold);
+  border-radius: 10px;
+  padding: 6px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+}
+
+.mr-center-round {
+  font-size: 0.94rem;
+  font-weight: 800;
+  color: var(--accent-gold);
+}
+
+.mr-center-turn {
+  font-size: 0.72rem;
+  color: #cbd5e1;
+}
+
+.mr-center-dora-label {
+  font-size: 0.66rem;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.mr-center-dora-name {
+  font-size: 0.72rem;
+  color: #fde68a;
+}
+
+.mr-board-center .mj-tile.small-tile {
+  width: 22px;
+  height: 30px;
+}
+
+.mr-target-call-pill {
+  margin-top: 2px;
+  font-size: 0.7rem;
+  color: #fef08a;
+  background: rgba(245, 158, 11, 0.22);
+  border: 1px solid rgba(251, 191, 36, 0.6);
+  border-radius: 999px;
+  padding: 1px 7px;
+}
+
+.mr-seat-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  font-size: 0.72rem;
+}
+
+.mr-seat-name {
+  font-weight: 600;
+  color: #e2e8f0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 110px;
+}
+
+.mr-seat-score {
+  font-family: "Consolas", monospace;
+  color: var(--accent-gold);
+  font-weight: 700;
+}
+
+.mr-seat-melds {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.mr-river-box {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  align-items: center;
+  min-height: 26px;
+}
+
+.mr-river-box .mj-tile.small-tile {
+  width: 21px;
+  height: 29px;
+  border-bottom-width: 2px;
+}
+
+.mr-empty-river {
+  font-size: 0.68rem;
+  color: #64748b;
+}
+
+.mr-user-area {
+  border-top: 1px solid rgba(230, 193, 90, 0.25);
+  padding-top: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mr-hand-tiles {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: flex-end;
+  justify-content: flex-start;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.mr-hand-tiles .tile-wrapper {
+  flex: 0 1 34px;
+  min-width: 0;
+}
+
+.mr-hand-tiles .mj-tile {
+  width: 100%;
+  max-width: 34px;
+  height: auto;
+  aspect-ratio: 44 / 62;
+  border-bottom-width: 3px;
+  border-radius: 4px;
+}
+
+body.ui-mobile .mr-board-middle {
+  grid-template-columns: 1fr 110px 1fr;
+  gap: 4px;
+}
+
+body.ui-mobile .mr-river-box .mj-tile.small-tile {
+  width: 18px;
+  height: 25px;
+}
+
+body.ui-mobile .mr-hand-tiles .tile-wrapper {
+  flex: 0 0 var(--m-tile-w, 21px);
+  width: var(--m-tile-w, 21px);
+}
+
+body.ui-mobile .mr-hand-tiles .mj-tile {
+  width: var(--m-tile-w, 21px);
+  height: var(--m-tile-h, 30px);
+}
+
 body.ui-mobile .mr-compare-grid {
   grid-template-columns: 1fr;
 }
@@ -4399,18 +4652,20 @@ body.ui-mobile .toolbar-right {
   gap: 6px !important;
 }
 
-/* 麻雀卓ボード共通 */
+/* 麻雀卓ボード共通（はみ出しによるAndroid自動拡大を完全に防止） */
 body.ui-mobile .mahjong-board {
   padding: 5px 6px;
   border-width: 2px;
   border-radius: 10px;
   gap: 4px;
-  overflow: visible;
+  overflow: hidden;
+  max-width: 100%;
 }
 
-/* リーチ・ポン・チー・カン通知はシンプルな1行フロート表示にして重複＆伸縮をゼロにする */
+/* リーチ・ポン・チー・カン通知はシンプルな1行フロート表示にして重複＆伸縮＆はみ出しをゼロにする */
 body.ui-mobile .board-event-callout {
   min-width: 132px;
+  max-width: calc(100% - 16px);
   padding: 6px 14px;
   border-radius: 999px;
   top: 38%;
@@ -4432,6 +4687,9 @@ body.ui-mobile .call-highlight-banner {
   right: auto;
   bottom: auto;
   transform: translateX(-50%);
+  max-width: calc(100% - 16px);
+  overflow: hidden;
+  text-overflow: ellipsis;
   z-index: 68;
   pointer-events: none;
   padding: 3px 10px;
@@ -4568,51 +4826,78 @@ body.ui-mobile #seat-0 .player-name {
 
 body.ui-mobile .action-buttons {
   position: absolute;
+  left: 4px;
   right: 4px;
   bottom: calc(100% + 5px);
+  max-width: calc(100% - 8px);
   z-index: 75;
   display: flex;
-  gap: 5px;
-  flex-wrap: nowrap;
+  gap: 4px;
+  flex-wrap: wrap;
   justify-content: flex-end;
 }
 
 body.ui-mobile .action-buttons .btn {
-  min-height: 30px;
-  padding: 4px 10px;
-  font-size: 0.76rem;
+  min-height: 28px;
+  padding: 3px 8px;
+  font-size: 0.72rem;
   white-space: nowrap;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.7);
 }
 
-/* 縦持ち・横持ち共通：手牌13枚+1枚は常に横1列（絶対に2段にしない） */
+/* 縦持ち・横持ち共通：手牌は常に左揃え・固定サイズ1列＆副露は右下固定（枚数増減による拡大・ズレを完全防止） */
 body.ui-mobile .user-hand-row {
   display: flex;
   flex-direction: row !important;
   flex-wrap: nowrap !important;
   align-items: flex-end;
-  justify-content: center;
+  justify-content: space-between;
   gap: 4px;
   padding-top: 1px;
+  min-height: var(--m-hand-fixed-h, 54px);
+  width: 100%;
+  overflow-x: hidden;
+  overflow-y: visible;
 }
 
 body.ui-mobile .hand-tiles-container {
   display: flex !important;
   flex-wrap: nowrap !important;
   align-items: flex-end;
-  justify-content: center;
+  justify-content: flex-start !important;
   gap: 1.5px;
   min-height: 0;
   width: 100%;
   flex: 1 1 auto;
+  min-width: 0;
   overflow: visible;
 }
 
+body.ui-mobile #match-user-hand {
+  min-height: var(--m-hand-fixed-h, 54px);
+}
+
+body.ui-mobile #match-user-hand .tile-wrapper {
+  flex: 0 0 var(--m-tile-w, 22px) !important;
+  width: var(--m-tile-w, 22px) !important;
+  min-width: 0;
+}
+
+body.ui-mobile #match-user-hand .mj-tile {
+  width: var(--m-tile-w, 22px) !important;
+  height: var(--m-tile-h, 31px) !important;
+  border-bottom-width: 3px;
+  border-radius: 4px;
+}
+
 body.ui-mobile .melds-container {
+  margin-left: auto;
+  align-self: flex-end;
   gap: 3px;
   flex-wrap: nowrap;
   flex-shrink: 0;
   align-items: flex-end;
+  justify-content: flex-end;
 }
 
 body.ui-mobile .meld-group {

@@ -222,9 +222,14 @@ function fitMobileMatchBoard() {
     const navW = 50;
     const sideW = Math.round(Math.max(82, Math.min(118, vw * 0.125)));
     document.documentElement.style.setProperty("--m-side-seat-w", `${sideW}px`);
-    const handTileMax = Math.round(Math.max(22, Math.min(34, (vw - navW - 50) / 17.5)));
-    document.documentElement.style.setProperty("--m-hand-tile-max", `${handTileMax}px`);
-    const estHandH = Math.round(handTileMax * (60 / 44)) + 34;
+    const availHandW = Math.max(240, vw - navW - 28);
+    const tileW = Math.max(19, Math.min(29, Math.floor((availHandW - 110) / 14)));
+    const tileH = Math.round(tileW * 1.36);
+    document.documentElement.style.setProperty("--m-tile-w", `${tileW}px`);
+    document.documentElement.style.setProperty("--m-tile-h", `${tileH}px`);
+    document.documentElement.style.setProperty("--m-hand-tile-max", `${tileW}px`);
+    document.documentElement.style.setProperty("--m-hand-fixed-h", `${tileH + 16}px`);
+    const estHandH = tileH + 38;
     const fixedChromeH = 28 + 24 + 20 + estHandH + 14;
     availW = Math.max(200, vw - navW - sideW * 2 - 22);
     availH = Math.max(145, vh - fixedChromeH);
@@ -234,9 +239,14 @@ function fitMobileMatchBoard() {
     NAT_H = 522;
     const sideW = Math.round(Math.max(88, Math.min(130, vw * 0.145)));
     document.documentElement.style.setProperty("--m-side-seat-w", `${sideW}px`);
-    const handTileMax = Math.round(Math.max(24, Math.min(42, (vw - 36) / 16.5)));
-    document.documentElement.style.setProperty("--m-hand-tile-max", `${handTileMax}px`);
-    const estHandH = Math.round(handTileMax * (62 / 44)) + 40;
+    const availHandW = Math.max(260, vw - 28);
+    const tileW = Math.max(22, Math.min(36, Math.floor((availHandW - 80) / 14)));
+    const tileH = Math.round(tileW * 1.4);
+    document.documentElement.style.setProperty("--m-tile-w", `${tileW}px`);
+    document.documentElement.style.setProperty("--m-tile-h", `${tileH}px`);
+    document.documentElement.style.setProperty("--m-hand-tile-max", `${tileW}px`);
+    document.documentElement.style.setProperty("--m-hand-fixed-h", `${tileH + 20}px`);
+    const estHandH = tileH + 44;
     const fixedChromeH = 34 + 30 + 24 + estHandH + 54 + 16;
     availW = Math.max(220, vw - sideW * 2 - 26);
     availH = Math.max(190, vh - fixedChromeH);
@@ -244,9 +254,14 @@ function fitMobileMatchBoard() {
     // 縦長スマホ (9:16 〜 9:21)
     NAT_W = 522;
     NAT_H = 522;
-    const handTileMax = Math.round(Math.max(20, Math.min(34, (vw - 34) / 14.6)));
-    document.documentElement.style.setProperty("--m-hand-tile-max", `${handTileMax}px`);
-    const estHandH = Math.round(handTileMax * (62 / 44)) + 42;
+    const availHandW = Math.max(260, vw - 22);
+    const tileW = Math.max(18, Math.min(30, Math.floor((availHandW - 26) / 14)));
+    const tileH = Math.round(tileW * 1.4);
+    document.documentElement.style.setProperty("--m-tile-w", `${tileW}px`);
+    document.documentElement.style.setProperty("--m-tile-h", `${tileH}px`);
+    document.documentElement.style.setProperty("--m-hand-tile-max", `${tileW}px`);
+    document.documentElement.style.setProperty("--m-hand-fixed-h", `${tileH + 20}px`);
+    const estHandH = tileH + 44;
     const fixedChromeH = 34 + 30 + 24 + 24 + estHandH + 54 + 16;
     availW = Math.max(220, vw - 20);
     availH = Math.max(185, vh - fixedChromeH);
@@ -321,7 +336,7 @@ function applyUIMode(newMode = null, save = false) {
     if (state.uiMode === "desktop" && window.screen && window.screen.width <= 1024) {
       viewportMeta.setAttribute("content", "width=1180, viewport-fit=cover");
     } else {
-      viewportMeta.setAttribute("content", "width=device-width, initial-scale=1.0, viewport-fit=cover");
+      viewportMeta.setAttribute("content", "width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover");
     }
   }
 
@@ -1170,6 +1185,93 @@ async function sendUserSelfKan(tile34) {
   applyMatchResponseWithAnimation(data);
 }
 
+// 本格日本麻雀ルール準拠の副露面子描画（誰から鳴いたかで横向き牌の位置を変える：上家=左 / 対面=中 / 下家=右）
+function createMeldGroupElement(meld, ownerSeat = 0, options = {}) {
+  const { className = "meld-group" } = options;
+  const grp = document.createElement("div");
+  grp.className = className;
+
+  const tiles = [...(meld.tiles || [])];
+  if (tiles.length === 0) return grp;
+
+  const mType = meld.type || "pon";
+  const isClosed = mType === "ankan" || meld.opened === false;
+
+  if (isClosed) {
+    // 暗槓: [裏][表][表][裏]
+    tiles.forEach((t, idx) => {
+      if (idx === 0 || idx === tiles.length - 1) {
+        const backWrap = document.createElement("div");
+        backWrap.className = "tile-wrapper meld-back-wrapper";
+        const backDiv = document.createElement("div");
+        backDiv.className = "meld-back-tile";
+        backDiv.title = "暗槓（裏牌）";
+        backWrap.appendChild(backDiv);
+        grp.appendChild(backWrap);
+      } else {
+        grp.appendChild(createTileElement(t, { small: true }));
+      }
+    });
+    return grp;
+  }
+
+  // 鳴き元の相対席 (3=上家:左, 2=対面:中央, 1=下家:右)
+  let rel = typeof meld.from_rel === "number" ? meld.from_rel : 0;
+  if (rel === 0 && typeof meld.from_seat === "number") {
+    rel = (meld.from_seat - ownerSeat + 4) % 4;
+  }
+
+  const calledTileObj = meld.called_tile || null;
+  let calledIdx = -1;
+  if (calledTileObj && typeof calledTileObj.id === "number") {
+    calledIdx = tiles.findIndex((t) => t.id === calledTileObj.id);
+  }
+  if (calledIdx < 0 && calledTileObj && typeof calledTileObj.tile34 === "number") {
+    calledIdx = tiles.findIndex((t) => t.tile34 === calledTileObj.tile34);
+  }
+  if (calledIdx < 0 && rel >= 1 && rel <= 3) {
+    calledIdx = 0;
+  }
+
+  let orderedItems = [];
+  if (calledIdx >= 0 && rel >= 1 && rel <= 3) {
+    const calledItem = tiles[calledIdx];
+    const others = tiles.filter((_, i) => i !== calledIdx);
+    if (rel === 3) {
+      // 上家から鳴いた -> 左端に横向き
+      orderedItems = [{ tile: calledItem, sideways: true }, ...others.map((t) => ({ tile: t, sideways: false }))];
+    } else if (rel === 2) {
+      // 対面から鳴いた -> 中央に横向き
+      orderedItems = [
+        { tile: others[0], sideways: false },
+        { tile: calledItem, sideways: true },
+        ...others.slice(1).map((t) => ({ tile: t, sideways: false })),
+      ].filter((x) => x.tile);
+    } else {
+      // 下家から鳴いた -> 右端に横向き
+      orderedItems = [...others.map((t) => ({ tile: t, sideways: false })), { tile: calledItem, sideways: true }];
+    }
+  } else {
+    orderedItems = tiles.map((t) => ({ tile: t, sideways: false }));
+  }
+
+  const fromLabel = rel === 3 ? "上家から" : rel === 2 ? "対面から" : rel === 1 ? "下家から" : "";
+  orderedItems.forEach(({ tile, sideways }) => {
+    const el = createTileElement(tile, { small: true });
+    if (sideways) {
+      el.classList.add("meld-called-sideways");
+      const inner = el.querySelector(".mj-tile");
+      if (inner) {
+        inner.classList.add("meld-sideways-tile");
+        inner.title = `${tile.name}（${fromLabel}鳴き）`;
+      }
+    }
+    grp.appendChild(el);
+  });
+
+  return grp;
+}
+
 function renderAiHandAndMelds(seatIdx, playerObj, activeEv, isRoundEnd, maxMeldIdx = 999) {
   const handContainer = document.getElementById(`p${seatIdx}-hand`);
   const meldsContainer = document.getElementById(`p${seatIdx}-melds`);
@@ -1210,15 +1312,10 @@ function renderAiHandAndMelds(seatIdx, playerObj, activeEv, isRoundEnd, maxMeldI
     }
   }
 
-  // AIの副露（ポン・チー・カン）をその席の向きで描画（アニメーション中は鳴いたタイミングまで隠す）
+  // AIの副露（ポン・チー・カン）を鳴いた本人から見て右下位置へ（横向き鳴き牌付き）描画
   if (meldsContainer && visibleMelds.length > 0) {
     visibleMelds.forEach((m) => {
-      const box = document.createElement("div");
-      box.className = "ai-meld-box";
-      (m.tiles || []).forEach((t) => {
-        box.appendChild(createTileElement(t, { small: true }));
-      });
-      meldsContainer.appendChild(box);
+      meldsContainer.appendChild(createMeldGroupElement(m, seatIdx, { className: "ai-meld-box" }));
     });
   }
 }
@@ -1259,9 +1356,13 @@ function buildCallActionButtons(data, containerEl, isCallReady = false) {
       containerEl.appendChild(btnTsumo);
     }
     if (data.can_riichi) {
+      const ra = state.coachEnabled && !state.blindMode && data.coach_analysis ? data.coach_analysis.riichi_advice : null;
+      const riichiTag = ra && typeof ra.riichi_prob === "number" ? ` [${Math.round(ra.riichi_prob)}%]` : "";
       const btnRiichi = document.createElement("button");
       btnRiichi.className = state.riichiArmed ? "btn btn-danger" : "btn btn-warning";
-      btnRiichi.textContent = state.riichiArmed ? "⚡ リーチ宣言中（切る牌を選択）" : "⚡ リーチ";
+      btnRiichi.textContent = state.riichiArmed
+        ? "⚡ リーチ宣言中（切る牌を選択）"
+        : `⚡ リーチ${riichiTag}`;
       btnRiichi.onclick = () => {
         playSFX("uiClick");
         state.riichiArmed = !state.riichiArmed;
@@ -1431,12 +1532,7 @@ function openPlayerInfoPopup(seatIdx) {
     meldsWrap.innerHTML = `<span style="color:#94a3b8; font-size:0.78rem;">門前（鳴きなし）</span>`;
   } else {
     p.melds.forEach((m) => {
-      const grp = document.createElement("div");
-      grp.className = "meld-group";
-      (m.tiles || []).forEach((t) => {
-        grp.appendChild(createTileElement(t, { small: true }));
-      });
-      meldsWrap.appendChild(grp);
+      meldsWrap.appendChild(createMeldGroupElement(m, seatIdx, { className: "meld-group" }));
     });
   }
 
@@ -1455,6 +1551,7 @@ function renderMatchView(animStepIdx = null) {
   const maxDiscardIdxBySeat = { 0: 999, 1: 999, 2: 999, 3: 999 };
   const maxMeldIdxBySeat = { 0: 999, 1: 999, 2: 999, 3: 999 };
   const futureRiichiSeats = new Set();
+  const futureCalledBySeat = { 0: new Set(), 1: new Set(), 2: new Set(), 3: new Set() };
 
   if (animStepIdx !== null) {
     for (let j = animStepIdx + 1; j < events.length; j++) {
@@ -1472,6 +1569,9 @@ function renderMatchView(animStepIdx = null) {
           maxMeldIdxBySeat[futureEv.seat],
           futureEv.meld_index - 1
         );
+        if (typeof futureEv.from_seat === "number" && typeof futureEv.called_discard_index === "number" && futureEv.called_discard_index >= 0) {
+          futureCalledBySeat[futureEv.from_seat].add(futureEv.called_discard_index);
+        }
       }
     }
   }
@@ -1611,15 +1711,19 @@ function renderMatchView(animStepIdx = null) {
 
     const riverEl = document.getElementById(`p${idx}-river`);
     riverEl.innerHTML = "";
-    const visibleDiscards = (p.discards || []).filter(
-      (_, dIdx) => dIdx <= maxDiscardIdxBySeat[idx]
-    );
+    // 鳴かれた牌は河から除外する（アニメーション中で「鳴かれる前のステップ」だけ一時表示）
+    const visibleDiscards = [];
+    (p.discards || []).forEach((d, origIdx) => {
+      if (origIdx > maxDiscardIdxBySeat[idx]) return;
+      if (d.called && !futureCalledBySeat[idx].has(origIdx)) return;
+      visibleDiscards.push({ d, origIdx });
+    });
 
-    visibleDiscards.forEach((d, dIdx) => {
-      const isLastInThisRiver = dIdx === visibleDiscards.length - 1;
+    visibleDiscards.forEach(({ d, origIdx }, vIdx) => {
+      const isLastInThisRiver = vIdx === visibleDiscards.length - 1;
       const isGlobalLatest = isLastInThisRiver && latestSeat === idx;
       const isAnimatingNow =
-        activeEv && activeEv.type === "discard" && activeEv.seat === idx && activeEv.discard_index === dIdx;
+        activeEv && activeEv.type === "discard" && activeEv.seat === idx && activeEv.discard_index === origIdx;
       const isCallableRiverTile =
         isCallReady &&
         data.pending_call.from_seat === idx &&
@@ -1629,7 +1733,7 @@ function renderMatchView(animStepIdx = null) {
         createTileElement(d.tile, {
           small: true,
           isRiverTile: true,
-          riverTurn: d.turn || dIdx + 1,
+          riverTurn: d.turn || origIdx + 1,
           isRiichiSideways: d.is_riichi,
           isTsumogiri: d.is_tsumogiri,
           isLatestDiscard: isGlobalLatest,
@@ -1822,16 +1926,11 @@ function renderMatchView(animStepIdx = null) {
     userHandEl.appendChild(el);
   });
 
-  // 副露（ポン・チー・カン）描画
+  // 副露（ポン・チー・カン）を自家から見て右下へ横向き鳴き牌付きで描画
   const meldsEl = document.getElementById("match-user-melds");
   meldsEl.innerHTML = "";
   (data.players[0].melds || []).forEach((m) => {
-    const group = document.createElement("div");
-    group.className = "meld-group";
-    m.tiles.forEach((t) => {
-      group.appendChild(createTileElement(t, { small: true }));
-    });
-    meldsEl.appendChild(group);
+    meldsEl.appendChild(createMeldGroupElement(m, 0, { className: "meld-group" }));
   });
 
   // リアルタイムAIコーチサイドバー＆6大悩みポイント別アドバイス描画
@@ -1887,8 +1986,32 @@ function renderMatchView(animStepIdx = null) {
       renderFocusAdvices(coach.focus_advices || [], "coach-focus-advices");
 
       if (coach.riichi_advice) {
+        const ra = coach.riichi_advice;
+        const rEv = typeof ra.riichi_ev_diff === "number" ? ra.riichi_ev_diff : Math.round((ra.riichi_prob - ra.dama_prob) * 2.5);
+        const dEv = typeof ra.dama_ev_diff === "number" ? ra.dama_ev_diff : -rEv;
+        const fmtEv = (v) => (v > 0 ? `+${v}` : `${v}`);
         riichiBox.classList.remove("hidden");
-        riichiBox.innerHTML = `⚡ <strong>リーチ判断AI推奨:</strong> リーチ ${coach.riichi_advice.riichi_prob}% / ダマ ${coach.riichi_advice.dama_prob}%<br>${coach.riichi_advice.reason}`;
+        riichiBox.innerHTML = `
+          <div class="coach-call-title" style="color:#fde047;">⚡ リーチする・しない AI評価値</div>
+          <div class="coach-call-list" style="margin-bottom:6px;">
+            <div class="coach-call-row ${ra.recommend_riichi ? "top-choice" : ""}">
+              <span class="coach-call-label">${ra.recommend_riichi ? "★ " : ""}⚡ リーチする</span>
+              <div class="prob-bar-inline" style="flex:1; max-width:130px;">
+                <div class="prob-bar-track"><div class="prob-bar-fill" style="width:${Math.min(100, ra.riichi_prob)}%"></div></div>
+                <span><strong>${ra.riichi_prob}%</strong></span>
+              </div>
+              <span class="coach-call-ev">EV ${fmtEv(rEv)}</span>
+            </div>
+            <div class="coach-call-row ${!ra.recommend_riichi ? "top-choice" : ""}">
+              <span class="coach-call-label">${!ra.recommend_riichi ? "★ " : ""}🤫 リーチしない（ダマ）</span>
+              <div class="prob-bar-inline" style="flex:1; max-width:130px;">
+                <div class="prob-bar-track"><div class="prob-bar-fill" style="width:${Math.min(100, ra.dama_prob)}%"></div></div>
+                <span><strong>${ra.dama_prob}%</strong></span>
+              </div>
+              <span class="coach-call-ev">EV ${fmtEv(dEv)}</span>
+            </div>
+          </div>
+          <div style="font-size:0.78rem; color:#fef3c7;">${ra.reason}</div>`;
       } else {
         riichiBox.classList.add("hidden");
       }
@@ -1926,8 +2049,11 @@ function renderMatchView(animStepIdx = null) {
       mobileTip.classList.remove("hidden");
     } else if (state.coachEnabled && coach && coach.best_choice && coach.best_choice.tile) {
       const bc = coach.best_choice;
-      const riichiTag = coach.riichi_advice && coach.riichi_advice.riichi_prob >= 50 ? " ⚡立直推奨" : "";
-      mobileTip.textContent = `🤖 AI最善: 打${bc.tile.name} (${bc.ai_prob}%)${riichiTag}`;
+      const ra = coach.riichi_advice;
+      const riichiTag = ra
+        ? ` ｜ ⚡立直${Math.round(ra.riichi_prob)}%/ダマ${Math.round(ra.dama_prob)}%`
+        : "";
+      mobileTip.textContent = `🤖 打${bc.tile.name}(${bc.ai_prob}%)${riichiTag}`;
       mobileTip.classList.remove("hidden");
     } else {
       mobileTip.classList.add("hidden");
@@ -2248,12 +2374,67 @@ window.openMistakeReplayModal = function (mistakeIdx) {
   titleEl.textContent = `🔍 ${item.round_label || ""} ${item.turn}巡目：${isMeld ? "鳴き判断" : "打牌"}の局面再現`;
   subEl.textContent = `${sevLabel} ｜ ${isMeld ? "鳴き判断" : item.mistake_label || "牌効率"} ｜ EVロス -${item.ev_loss} ｜ 評価スコア ${item.score != null ? item.score + "点" : "-"}`;
 
-  // 1. ドラ表示＆状況ヘッダー
   const doraNames = (item.dora_tiles || []).map((t) => t.name).join("・") || "-";
+  const opps = item.opponents_snapshot || [];
+  const seatObj = (s) => opps.find((o) => o.seat === s) || { seat: s, name: "", wind: "", score: 25000, is_riichi: false, discards: [], melds: [] };
+  const p0 = seatObj(0);
+  const p1 = seatObj(1);
+  const p2 = seatObj(2);
+  const p3 = seatObj(3);
+
+  const seatMiniHeader = (op) => `
+    <div class="mr-seat-head">
+      <span class="wind-badge">${op.wind || ""}</span>
+      <span class="mr-seat-name">${op.name || ""}</span>
+      <span class="mr-seat-score">${(op.score || 0).toLocaleString()}</span>
+      ${op.is_riichi ? '<span class="riichi-pill">立直</span>' : ""}
+    </div>`;
+
+  // 1. 対局画面と同じ実戦4方向ミニ麻雀卓レイアウト（4家の河・副露・中央ドラ表示牌・自家の手牌＆副露）
   let html = `
-    <div class="mr-situation-bar">
-      <span><strong>${item.round_label || ""}</strong> ${item.turn}巡目（${item.seat_wind_name || ""}家）</span>
-      <span class="mr-dora-wrap">ドラ表示: <span id="mr-dora-inds" class="mini-tiles-row"></span> (ドラ: <strong>${doraNames}</strong>)</span>
+    <div class="mr-mini-board">
+      <!-- 対家 (上) -->
+      <div class="mr-board-seat mr-board-top">
+        ${seatMiniHeader(p2)}
+        <div class="mr-seat-melds" id="mr-melds-2"></div>
+        <div class="mr-river-box" id="mr-river-2"></div>
+      </div>
+
+      <!-- 中段：上家 (左) ｜ 中央卓盤（局・巡目・ドラ表示牌） ｜ 下家 (右) -->
+      <div class="mr-board-middle">
+        <div class="mr-board-seat mr-board-side">
+          ${seatMiniHeader(p3)}
+          <div class="mr-seat-melds" id="mr-melds-3"></div>
+          <div class="mr-river-box" id="mr-river-3"></div>
+        </div>
+
+        <div class="mr-board-center">
+          <div class="mr-center-round">${item.round_label || ""}</div>
+          <div class="mr-center-turn">${item.turn}巡目（${item.seat_wind_name || ""}家）</div>
+          <div class="mr-center-dora-label">ドラ表示</div>
+          <div id="mr-dora-inds" class="mini-tiles-row" style="justify-content:center;"></div>
+          <div class="mr-center-dora-name">ドラ: <strong>${doraNames}</strong></div>
+          ${isMeld && item.discard_tile ? `<div class="mr-target-call-pill">対象牌: <strong>${item.discard_tile.name}</strong></div>` : ""}
+        </div>
+
+        <div class="mr-board-seat mr-board-side">
+          ${seatMiniHeader(p1)}
+          <div class="mr-seat-melds" id="mr-melds-1"></div>
+          <div class="mr-river-box" id="mr-river-1"></div>
+        </div>
+      </div>
+
+      <!-- 自家 (下)：自家の河 ＋ 手牌（左揃え1列）＋ 副露（右下） -->
+      <div class="mr-board-seat mr-board-bottom">
+        <div class="mr-river-box" id="mr-river-0"></div>
+        <div class="mr-user-area">
+          ${seatMiniHeader(p0)}
+          <div class="mr-hand-row">
+            <div id="mr-hand-tiles" class="mr-hand-tiles"></div>
+            <div id="mr-user-melds" class="melds-container"></div>
+          </div>
+        </div>
+      </div>
     </div>`;
 
   // 2. あなたの行動 vs AI最善の比較バナー
@@ -2287,24 +2468,38 @@ window.openMistakeReplayModal = function (mistakeIdx) {
       </div>`;
   }
 
-  // 3. その瞬間の手牌・副露再現
-  html += `
-    <div class="mr-section">
-      <div class="mr-section-title">🖐️ その瞬間のあなたの手牌${isMeld && item.discard_tile ? `（他家の打牌：<strong>${item.discard_tile.name}</strong>）` : ""}</div>
-      <div class="mr-hand-row">
-        <div id="mr-hand-tiles" class="hand-tiles-container"></div>
-        <div id="mr-user-melds" class="melds-container"></div>
-      </div>
-    </div>`;
+  // 2.5. リーチする・しないの評価値（聴牌時のみ）
+  if (!isMeld && item.riichi_advice) {
+    const ra = item.riichi_advice;
+    const rEv = typeof ra.riichi_ev_diff === "number" ? ra.riichi_ev_diff : Math.round((ra.riichi_prob - ra.dama_prob) * 2.5);
+    const dEv = typeof ra.dama_ev_diff === "number" ? ra.dama_ev_diff : -rEv;
+    const fmtEv = (v) => (v > 0 ? `+${v}` : `${v}`);
+    html += `
+      <div class="mr-section">
+        <div class="mr-section-title">⚡ リーチする・しない AI評価値</div>
+        <div class="coach-call-list">
+          <div class="coach-call-row ${ra.recommend_riichi ? "top-choice" : ""}">
+            <span class="coach-call-label">${ra.recommend_riichi ? "★ " : ""}⚡ リーチする</span>
+            <div class="prob-bar-inline" style="flex:1; max-width:140px;">
+              <div class="prob-bar-track"><div class="prob-bar-fill" style="width:${Math.min(100, ra.riichi_prob)}%"></div></div>
+              <span><strong>${ra.riichi_prob}%</strong></span>
+            </div>
+            <span class="coach-call-ev">EV ${fmtEv(rEv)}</span>
+          </div>
+          <div class="coach-call-row ${!ra.recommend_riichi ? "top-choice" : ""}">
+            <span class="coach-call-label">${!ra.recommend_riichi ? "★ " : ""}🤫 リーチしない（ダマ）</span>
+            <div class="prob-bar-inline" style="flex:1; max-width:140px;">
+              <div class="prob-bar-track"><div class="prob-bar-fill" style="width:${Math.min(100, ra.dama_prob)}%"></div></div>
+              <span><strong>${ra.dama_prob}%</strong></span>
+            </div>
+            <span class="coach-call-ev">EV ${fmtEv(dEv)}</span>
+          </div>
+        </div>
+        <div style="margin-top:4px; font-size:0.76rem; color:#fef3c7;">${ra.reason || ""}</div>
+      </div>`;
+  }
 
-  // 4. 4家の河・点数・リーチ状況スナップショット
-  html += `
-    <div class="mr-section">
-      <div class="mr-section-title">🀄 その瞬間の卓状況（4家の点数・河・副露）</div>
-      <div id="mr-rivers-grid" class="paifu-rivers-grid"></div>
-    </div>`;
-
-  // 5. 候補評価値テーブル
+  // 3. 候補評価値テーブル
   if (isMeld && item.meld_options && item.meld_options.length > 0) {
     const rows = item.meld_options
       .map((opt, idx) => {
@@ -2368,7 +2563,7 @@ window.openMistakeReplayModal = function (mistakeIdx) {
       </div>`;
   }
 
-  // 6. AI解説＆計算機展開ボタン
+  // 4. AI解説＆計算機展開ボタン
   const commText = isMeld ? (item.summary || item.reason || "") : (item.diagnosis_reason || item.commentary || "");
   html += `
     <div class="mr-section">
@@ -2377,7 +2572,7 @@ window.openMistakeReplayModal = function (mistakeIdx) {
 
   if (!isMeld && item.hand_str) {
     html += `
-      <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:8px;">
+      <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:4px;">
         <button type="button" class="btn btn-secondary btn-xs" id="btn-mr-open-calc">📐 牌効率計算機でこの手牌を詳しく検証</button>
       </div>`;
   }
@@ -2392,7 +2587,39 @@ window.openMistakeReplayModal = function (mistakeIdx) {
     });
   }
 
-  // 手牌描画（あなたの選択＆AI最善をハイライト）
+  // 4家の河・副露描画（鳴かれた牌は非表示、リーチ宣言牌は横向き、副露は鳴き元に応じた横向き表示）
+  [p0, p1, p2, p3].forEach((op) => {
+    const rEl = bodyEl.querySelector(`#mr-river-${op.seat}`);
+    if (rEl) {
+      const fullList = op.discards_full && op.discards_full.length > 0
+        ? op.discards_full
+        : (op.discards || []).map((t) => ({ tile: t, is_riichi: false, is_tsumogiri: false }));
+      if (fullList.length === 0) {
+        rEl.innerHTML = `<span class="mr-empty-river">河なし</span>`;
+      } else {
+        fullList.forEach((d) => {
+          rEl.appendChild(
+            createTileElement(d.tile, {
+              small: true,
+              isRiverTile: true,
+              isRiichiSideways: Boolean(d.is_riichi),
+              isTsumogiri: Boolean(d.is_tsumogiri),
+            })
+          );
+        });
+      }
+    }
+    if (op.seat > 0) {
+      const mEl = bodyEl.querySelector(`#mr-melds-${op.seat}`);
+      if (mEl && op.melds && op.melds.length > 0) {
+        op.melds.forEach((m) => {
+          mEl.appendChild(createMeldGroupElement(m, op.seat, { className: "ai-meld-box" }));
+        });
+      }
+    }
+  });
+
+  // 自分の手牌描画（左揃え・あなたの選択＆AI最善をハイライト）
   const handWrap = bodyEl.querySelector("#mr-hand-tiles");
   if (handWrap) {
     let highlightedChosenOnce = false;
@@ -2422,37 +2649,11 @@ window.openMistakeReplayModal = function (mistakeIdx) {
     });
   }
 
-  // 自分の副露描画
+  // 自分の副露（右下・横向き鳴き牌付き）
   const uMeldsWrap = bodyEl.querySelector("#mr-user-melds");
   if (uMeldsWrap) {
     (item.user_melds || []).forEach((m) => {
-      const grp = document.createElement("div");
-      grp.className = "meld-group";
-      (m.tiles || []).forEach((t) => grp.appendChild(createTileElement(t, { small: true })));
-      uMeldsWrap.appendChild(grp);
-    });
-  }
-
-  // 4家の河スナップショット描画
-  const riversGrid = bodyEl.querySelector("#mr-rivers-grid");
-  if (riversGrid) {
-    (item.opponents_snapshot || []).forEach((op) => {
-      const box = document.createElement("div");
-      box.className = "paifu-river-mini";
-      box.innerHTML = `
-        <div style="display:flex; justify-content:space-between; align-items:center; font-size:0.74rem; gap:4px;">
-          <span><strong>${op.wind}</strong> ${op.name} ${op.is_riichi ? '<span class="riichi-pill">立直</span>' : ""}</span>
-          <span style="color:var(--accent-gold); font-family:Consolas,monospace;">${(op.score || 0).toLocaleString()}</span>
-        </div>
-        <div class="paifu-river-mini-tiles"></div>`;
-      const tilesDiv = box.querySelector(".paifu-river-mini-tiles");
-      (op.discards || []).forEach((dt) => {
-        tilesDiv.appendChild(createTileElement(dt, { small: true }));
-      });
-      if ((op.discards || []).length === 0) {
-        tilesDiv.innerHTML = `<span style="font-size:0.7rem; color:#64748b;">捨て牌なし</span>`;
-      }
-      riversGrid.appendChild(box);
+      uMeldsWrap.appendChild(createMeldGroupElement(m, 0, { className: "meld-group" }));
     });
   }
 

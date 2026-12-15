@@ -626,6 +626,9 @@ class LocalMatchGame:
                 actual_consumed.append(tid)
         if self.discards[from_seat]:
             self.discards[from_seat][-1]["called"] = True
+            called_d_idx = len(self.discards[from_seat]) - 1
+        else:
+            called_d_idx = -1
 
         meld_tiles = sorted(actual_consumed + [discard_tid])
         self.melds[ai_seat].append({
@@ -634,6 +637,7 @@ class LocalMatchGame:
             "tiles": [tile136_to_dict(t) for t in meld_tiles],
             "called_tile": tile136_to_dict(discard_tid),
             "from_seat": from_seat,
+            "from_rel": (from_seat - ai_seat) % 4,
         })
         self._record_paifu_event({
             "type": meld_type,
@@ -650,6 +654,7 @@ class LocalMatchGame:
             "meld_type": meld_type,
             "seat": ai_seat,
             "from_seat": from_seat,
+            "called_discard_index": called_d_idx,
             "player_name": self.player_names[ai_seat],
             "tile": t_dict,
             "meld_index": len(self.melds[ai_seat]) - 1,
@@ -1001,7 +1006,16 @@ class LocalMatchGame:
                         "wind": WIND_NAMES[self._get_seat_wind(p)],
                         "score": self.scores[p],
                         "is_riichi": self.is_riichi[p],
-                        "discards": [d["tile"] for d in self.discards[p]],
+                        "discards": [d["tile"] for d in self.discards[p] if not d.get("called")],
+                        "discards_full": [
+                            {
+                                "tile": d["tile"],
+                                "is_riichi": bool(d.get("is_riichi")),
+                                "is_tsumogiri": bool(d.get("is_tsumogiri")),
+                            }
+                            for d in self.discards[p]
+                            if not d.get("called")
+                        ],
                         "melds": list(self.melds[p]),
                     }
                     for p in range(4)
@@ -1139,7 +1153,16 @@ class LocalMatchGame:
                         "wind": WIND_NAMES[self._get_seat_wind(p)],
                         "score": self.scores[p],
                         "is_riichi": self.is_riichi[p],
-                        "discards": [d["tile"] for d in self.discards[p]],
+                        "discards": [d["tile"] for d in self.discards[p] if not d.get("called")],
+                        "discards_full": [
+                            {
+                                "tile": d["tile"],
+                                "is_riichi": bool(d.get("is_riichi")),
+                                "is_tsumogiri": bool(d.get("is_tsumogiri")),
+                            }
+                            for d in self.discards[p]
+                            if not d.get("called")
+                        ],
                         "melds": list(self.melds[p]),
                     }
                     for p in range(4)
@@ -1184,6 +1207,7 @@ class LocalMatchGame:
                 "tiles": [tile136_to_dict(t) for t in meld_tiles],
                 "called_tile": tile136_to_dict(discard_tid),
                 "from_seat": from_seat,
+                "from_rel": (from_seat - 0) % 4,
             })
             self._record_paifu_event({
                 "type": action,
@@ -1215,6 +1239,7 @@ class LocalMatchGame:
                 "tiles": [tile136_to_dict(t) for t in meld_tiles],
                 "called_tile": tile136_to_dict(discard_tid),
                 "from_seat": from_seat,
+                "from_rel": (from_seat - 0) % 4,
             })
             self._record_paifu_event({
                 "type": "daiminkan",
