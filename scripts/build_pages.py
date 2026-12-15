@@ -9,6 +9,7 @@ GitHub Pages 向けの静的サイト一式を dist/ ディレクトリにビル
 """
 
 import inspect
+import json
 import os
 import re
 import shutil
@@ -59,9 +60,12 @@ def build() -> None:
     index_path = DIST_DIR / "index.html"
     html = index_path.read_text(encoding="utf-8")
     html = re.sub(r"\?v=[A-Za-z0-9_-]+", f"?v={build_ver}", html)
-    runtime_snippet = '  <script>window.__JANSHIN_RUNTIME__ = "pyodide";</script>\n'
+    runtime_snippet = (
+        f'  <script>window.__JANSHIN_RUNTIME__ = "pyodide"; '
+        f'window.__JANSHIN_BUILD_VERSION__ = "{build_ver}";</script>\n'
+    )
     marker = '  <script src="./api_client.js'
-    if runtime_snippet.strip() not in html:
+    if "__JANSHIN_RUNTIME__" not in html:
         if marker in html:
             html = html.replace(marker, runtime_snippet + marker, 1)
         else:
@@ -73,6 +77,13 @@ def build() -> None:
         api_js = api_client_path.read_text(encoding="utf-8")
         api_js = re.sub(r"\?v=[A-Za-z0-9_-]+", f"?v={build_ver}", api_js)
         api_client_path.write_text(api_js, encoding="utf-8")
+
+    # 2.5. アプリ内自動更新チェック用の version.json を生成
+    version_path = DIST_DIR / "version.json"
+    version_path.write_text(
+        json.dumps({"version": build_ver}, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
 
     # 3. backend/ と mahjong パッケージを dist/py_bundle.zip にまとめる
     bundle_path = DIST_DIR / "py_bundle.zip"

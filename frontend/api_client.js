@@ -270,7 +270,87 @@
     });
   };
 
-  // DOM準備後に即座に起動開始＆リトライボタン連携
+  // ---------- アプリ内自動更新チェック（GitHub Pages / PWA キャッシュ回避） ----------
+  const RELOAD_GUARD_KEY = "janshin_auto_reloaded_ver";
+  let pendingUpdateVersion = null;
+
+  function applyAppUpdate(targetVer) {
+    const ver = targetVer || String(Date.now());
+    try {
+      sessionStorage.setItem(RELOAD_GUARD_KEY, ver);
+    } catch (_) {}
+    const url = new URL(window.location.href);
+    url.searchParams.set("_v", ver);
+    window.location.replace(url.toString());
+  }
+
+  function showUpdateBanner(remoteVer) {
+    pendingUpdateVersion = remoteVer;
+    const banner = document.getElementById("app-update-banner");
+    if (!banner) return;
+    banner.classList.remove("hidden");
+  }
+
+  async function checkForAppUpdate({ autoReloadOnStartup = false, manual = false } = {}) {
+    const localVer = window.__JANSHIN_BUILD_VERSION__ || "";
+    try {
+      const verUrl = getRelativeAssetUrl(`version.json?_t=${Date.now()}`);
+      const resp = await nativeFetch(verUrl, { cache: "no-store" });
+      if (!resp.ok) {
+        if (manual) alert("現在最新バージョンです（ローカル実行モードまたはバージョン情報なし）。");
+        return false;
+      }
+      const info = await resp.json();
+      const remoteVer = info && info.version ? String(info.version) : "";
+      if (!remoteVer) return false;
+
+      if (localVer && remoteVer !== localVer) {
+        const alreadyTried = (() => {
+          try {
+            return sessionStorage.getItem(RELOAD_GUARD_KEY) === remoteVer;
+          } catch (_) {
+            return false;
+          }
+        })();
+
+        if (manual) {
+          applyAppUpdate(remoteVer);
+          return true;
+        }
+        if (autoReloadOnStartup && !alreadyTried) {
+          updateBootOverlay(12, "新しいバージョンを検出しました。自動で最新版へ更新します...");
+          applyAppUpdate(remoteVer);
+          return true;
+        }
+        showUpdateBanner(remoteVer);
+        return true;
+      }
+
+      if (manual) {
+        alert(`現在のバージョン (${localVer || "最新"}) は最新です！`);
+      }
+      return false;
+    } catch (_) {
+      if (manual) {
+        alert("更新確認に失敗しました。通信環境をご確認ください。");
+      }
+      return false;
+    }
+  }
+
+  window.checkForAppUpdate = (manual = false) => checkForAppUpdate({ autoReloadOnStartup: false, manual });
+  window.applyAppUpdateNow = () => applyAppUpdate(pendingUpdateVersion || String(Date.now()));
+
+  // URLに付与された一時キャッシュ回避パラメータ ?_v=... を履歴上で綺麗に消す
+  if (params.has("_v") && window.history && window.history.replaceState) {
+    try {
+      const clean = new URL(window.location.href);
+      clean.searchParams.delete("_v");
+      window.history.replaceState(null, "", clean.toString());
+    } catch (_) {}
+  }
+
+  // DOM準備後に自動更新チェック＋起動開始＆リトライボタン連携
   window.addEventListener("DOMContentLoaded", () => {
     const retryBtn = document.getElementById("pyodide-boot-retry");
     if (retryBtn) {
@@ -283,6 +363,31 @@
         startWorker().catch(() => {});
       });
     }
-    startWorker().catch(() => {});
+
+    const updateNowBtn = document.getElementById("btn-app-update-now");
+    if (updateNowBtn) {
+      updateNowBtn.addEventListener("click", () => window.applyAppUpdateNow());
+    }
+    const updateDismissBtn = document.getElementById("btn-app-update-dismiss");
+    if (updateDismissBtn) {
+      updateDismissBtn.addEventListener("click", () => {
+        const banner = document.getElementById("app-update-banner");
+        if (banner) banner.classList.add("hidden");
+      });
+    }
+
+    // 起動時に最新版をチェックし、新バージョンがあれば自動リロード、なければそのまま起動
+    checkForAppUpdate({ autoReloadOnStartup: true, manual: false }).then((reloading) => {
+      if (!reloading) {
+        startWorker().catch(() => {});
+      }
+    });
+
+    // アプリをバックグラウンドから復帰させた時にも自動チェック（対局を邪魔せずバナー通知）
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") {
+        checkForAppUpdate({ autoReloadOnStartup: false, manual: false });
+      }
+    });
   });
 })();

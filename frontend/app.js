@@ -40,7 +40,89 @@ const state = {
   // 表示UIモード ("auto" = 画面幅で自動判定 | "mobile" = スマホUI固定 | "desktop" = PC UI固定)
   uiMode: localStorage.getItem("janshin_ui_mode") || "auto",
   armedTileEl: null,
+  // 雀魂風ワンタップ自動化オプション
+  autoWin: localStorage.getItem("janshin_auto_win") === "true",
+  noCall: localStorage.getItem("janshin_no_call") === "true",
+  autoSort: localStorage.getItem("janshin_auto_sort") !== "false",
+  autoActionTimer: null,
+  manualHandOrder: [],
+  manualHandRoundKey: "",
 };
+
+function clearAutoActionTimer() {
+  if (state.autoActionTimer) {
+    clearTimeout(state.autoActionTimer);
+    state.autoActionTimer = null;
+  }
+}
+
+function syncAutoAssistUI() {
+  const btnWin = document.getElementById("btn-toggle-auto-win");
+  const btnNoCall = document.getElementById("btn-toggle-no-call");
+  const btnSort = document.getElementById("btn-toggle-auto-sort");
+  if (btnWin) {
+    btnWin.classList.toggle("active", state.autoWin);
+    btnWin.setAttribute("aria-pressed", state.autoWin ? "true" : "false");
+  }
+  if (btnNoCall) {
+    btnNoCall.classList.toggle("active", state.noCall);
+    btnNoCall.setAttribute("aria-pressed", state.noCall ? "true" : "false");
+  }
+  if (btnSort) {
+    btnSort.classList.toggle("active", state.autoSort);
+    btnSort.setAttribute("aria-pressed", state.autoSort ? "true" : "false");
+  }
+}
+
+function scheduleAutoMatchAction(data) {
+  clearAutoActionTimer();
+  if (!data || state.isAnimating) return;
+
+  // 1. 鳴き・ロン待ちフェーズ
+  if (data.phase === "wait_user_call" && data.pending_call) {
+    const call = data.pending_call;
+    if (call.can_ron && state.autoWin) {
+      state.autoActionTimer = setTimeout(() => {
+        state.autoActionTimer = null;
+        sendUserCall("ron");
+      }, 260);
+      return;
+    }
+    if (!call.can_ron && state.noCall) {
+      state.autoActionTimer = setTimeout(() => {
+        state.autoActionTimer = null;
+        sendUserCall("skip");
+      }, 170);
+      return;
+    }
+    return;
+  }
+
+  // 2. 自分の打牌フェーズ
+  if (data.phase === "wait_user_discard") {
+    const userPlayer = data.players && data.players[0];
+    // 自動和了 ON ならツモ和了を即実行
+    if (data.can_tsumo && state.autoWin) {
+      state.autoActionTimer = setTimeout(() => {
+        state.autoActionTimer = null;
+        sendUserTsumo();
+      }, 260);
+      return;
+    }
+    // リーチ中：ツモ和了または暗槓可能なら止める。それ以外は自動でツモ切り！
+    if (userPlayer && userPlayer.is_riichi) {
+      if (data.can_tsumo) return;
+      if (data.self_kan_options && data.self_kan_options.length > 0) return;
+      const drawn = data.last_drawn_tile;
+      if (drawn && typeof drawn.id === "number") {
+        state.autoActionTimer = setTimeout(() => {
+          state.autoActionTimer = null;
+          sendUserDiscard(drawn.id);
+        }, 340);
+      }
+    }
+  }
+}
 
 function playSFX(name) {
   if (window.SoundEngine && typeof window.SoundEngine.play === "function") {
@@ -69,8 +151,17 @@ function isMobileUIActive() {
   return w <= 860 || (h <= 540 && w <= 1050);
 }
 
+function getMobileLayoutProfile() {
+  const vw = window.visualViewport ? window.visualViewport.width : window.innerWidth;
+  const vh = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+  const ar = vw / Math.max(1, vh);
+  if (ar >= 1.28) return { mode: "landscape", vw, vh, ar };
+  if (ar >= 0.82) return { mode: "square", vw, vh, ar };
+  return { mode: "portrait", vw, vh, ar };
+}
+
 function isMobileLandscapeActive() {
-  return isMobileUIActive() && window.innerWidth > window.innerHeight;
+  return isMobileUIActive() && getMobileLayoutProfile().mode === "landscape";
 }
 
 function clearArmedTile() {
@@ -113,36 +204,52 @@ function fitMobileMatchBoard() {
   const tabMatch = document.getElementById("tab-match");
   if (!tabMatch || !tabMatch.classList.contains("active")) return;
 
-  const vw = window.visualViewport ? window.visualViewport.width : window.innerWidth;
-  const vh = window.visualViewport ? window.visualViewport.height : window.innerHeight;
-  const landscape = isMobileLandscapeActive();
+  const { mode, vw, vh } = getMobileLayoutProfile();
 
   // 通知・鳴きボタン・トースト等の増減で絶対に拡大縮小が起きないよう、
-  // 画面サイズと固定レイアウト寸法のみからスケールを一意に算出する
+  // 画面解像度と縦横比（portrait / square / landscape）のみから最適寸法を一意に算出する
   let NAT_W;
   let NAT_H;
   let availW;
   let availH;
 
-  if (landscape) {
-    // 横画面専用コンパクト4方向アリーナ（上・中・下とも正向き6x3河で縦幅を大幅圧縮し河牌を大きく表示）
+  if (mode === "landscape") {
     NAT_W = 488;
     NAT_H = 290;
-    const navW = 52;
-    const sideSeatsW = 196; // 上家(96px) + 下家(96px) + gap
-    const fixedChromeH = 140; // header(28) + mobBar(24) + seatTop(20) + userArea(58) + padding(10)
-    availW = Math.max(200, vw - navW - sideSeatsW - 22);
-    availH = Math.max(150, vh - fixedChromeH);
-  } else {
-    // 縦画面: 本格4方向回転アリーナ (522 x 522)
+    const navW = 50;
+    const sideW = Math.round(Math.max(82, Math.min(118, vw * 0.125)));
+    document.documentElement.style.setProperty("--m-side-seat-w", `${sideW}px`);
+    const handTileMax = Math.round(Math.max(22, Math.min(34, (vw - navW - 50) / 17.5)));
+    document.documentElement.style.setProperty("--m-hand-tile-max", `${handTileMax}px`);
+    const estHandH = Math.round(handTileMax * (60 / 44)) + 34;
+    const fixedChromeH = 28 + 24 + 20 + estHandH + 14;
+    availW = Math.max(200, vw - navW - sideW * 2 - 22);
+    availH = Math.max(145, vh - fixedChromeH);
+  } else if (mode === "square") {
+    // 折りたたみ端末・タブレット等の正方形に近い画面比
     NAT_W = 522;
     NAT_H = 522;
-    const fixedChromeH = 248; // header(34) + mobBar(30) + seatTop(26) + sideRow(26) + userArea(68) + bottomNav(52) + pad(12)
-    availW = Math.max(220, vw - 22);
+    const sideW = Math.round(Math.max(88, Math.min(130, vw * 0.145)));
+    document.documentElement.style.setProperty("--m-side-seat-w", `${sideW}px`);
+    const handTileMax = Math.round(Math.max(24, Math.min(42, (vw - 36) / 16.5)));
+    document.documentElement.style.setProperty("--m-hand-tile-max", `${handTileMax}px`);
+    const estHandH = Math.round(handTileMax * (62 / 44)) + 40;
+    const fixedChromeH = 34 + 30 + 24 + estHandH + 54 + 16;
+    availW = Math.max(220, vw - sideW * 2 - 26);
     availH = Math.max(190, vh - fixedChromeH);
+  } else {
+    // 縦長スマホ (9:16 〜 9:21)
+    NAT_W = 522;
+    NAT_H = 522;
+    const handTileMax = Math.round(Math.max(20, Math.min(34, (vw - 34) / 14.6)));
+    document.documentElement.style.setProperty("--m-hand-tile-max", `${handTileMax}px`);
+    const estHandH = Math.round(handTileMax * (62 / 44)) + 42;
+    const fixedChromeH = 34 + 30 + 24 + 24 + estHandH + 54 + 16;
+    availW = Math.max(220, vw - 20);
+    availH = Math.max(185, vh - fixedChromeH);
   }
 
-  const scale = Math.max(0.32, Math.min(1, availW / NAT_W, availH / NAT_H));
+  const scale = Math.max(0.32, Math.min(1.05, availW / NAT_W, availH / NAT_H));
   scaler.style.width = `${Math.floor(NAT_W * scale)}px`;
   scaler.style.height = `${Math.floor(NAT_H * scale)}px`;
   arena.style.transform = `scale(${scale.toFixed(4)})`;
@@ -189,10 +296,12 @@ function setMobileCoachOpen(open) {
 
 function setMobileSettingsOpen(open) {
   const toolbar = document.getElementById("match-table-toolbar");
+  const backdrop = document.getElementById("mobile-settings-backdrop");
   const btn = document.getElementById("btn-mob-toggle-settings");
-  if (!toolbar) return;
-  toolbar.classList.toggle("mobile-toolbar-open", Boolean(open));
-  if (btn) btn.classList.toggle("active-mob-btn", Boolean(open));
+  const isOpen = Boolean(open);
+  if (toolbar) toolbar.classList.toggle("mobile-toolbar-open", isOpen);
+  if (backdrop) backdrop.classList.toggle("hidden", !isOpen);
+  if (btn) btn.classList.toggle("active-mob-btn", isOpen);
 }
 
 function applyUIMode(newMode = null, save = false) {
@@ -213,15 +322,16 @@ function applyUIMode(newMode = null, save = false) {
     }
   }
 
-  const vh = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+  const { mode, vw, vh } = getMobileLayoutProfile();
   document.documentElement.style.setProperty("--app-vh", `${Math.round(vh)}px`);
+  document.documentElement.style.setProperty("--app-vw", `${Math.round(vw)}px`);
 
   const mobile = isMobileUIActive();
-  const landscape = mobile && window.innerWidth > window.innerHeight;
   document.body.classList.toggle("ui-mobile", mobile);
   document.body.classList.toggle("ui-desktop", !mobile);
-  document.body.classList.toggle("ui-mobile-landscape", landscape);
-  document.body.classList.toggle("ui-mobile-portrait", mobile && !landscape);
+  document.body.classList.toggle("ui-mobile-landscape", mobile && mode === "landscape");
+  document.body.classList.toggle("ui-mobile-square", mobile && mode === "square");
+  document.body.classList.toggle("ui-mobile-portrait", mobile && mode === "portrait");
   if (!mobile) {
     setMobileCoachOpen(false);
     setMobileSettingsOpen(false);
@@ -820,28 +930,29 @@ function showBoardEventCallout(ev) {
   const el = document.getElementById("board-event-callout");
   if (!el || !ev) return;
 
+  const shortName = (ev.player_name || "").split(" ")[0];
+
   if (ev.type === "discard" && ev.is_riichi) {
     el.className = "board-event-callout callout-riichi";
     el.innerHTML = `
-      <div class="callout-main-title">⚡ リーチ！！</div>
-      <div class="callout-sub-line">${ev.player_name} が立直を宣言（打 ${ev.tile.name}）</div>
-      <div class="callout-riichi-stick" title="供託1000点棒"></div>`;
+      <div class="callout-main-title">⚡ リーチ</div>
+      <div class="callout-sub-line">${shortName}・打${ev.tile.name}</div>`;
     return;
   }
 
   if (ev.type === "meld") {
     const labelMap = {
-      pon: "ポン！",
-      chi: "チー！",
-      daiminkan: "大明槓！",
-      ankan: "暗槓！",
-      kakan: "加槓！",
+      pon: "ポン",
+      chi: "チー",
+      daiminkan: "カン",
+      ankan: "暗槓",
+      kakan: "加槓",
     };
-    const mLabel = labelMap[ev.meld_type] || "鳴き！";
+    const mLabel = labelMap[ev.meld_type] || "鳴き";
     el.className = "board-event-callout callout-meld";
     el.innerHTML = `
-      <div class="callout-main-title">📣 ${mLabel}</div>
-      <div class="callout-sub-line">${ev.player_name}（${ev.tile.name}）</div>`;
+      <div class="callout-main-title">${mLabel}</div>
+      <div class="callout-sub-line">${shortName}（${ev.tile.name}）</div>`;
     return;
   }
 
@@ -849,6 +960,7 @@ function showBoardEventCallout(ev) {
 }
 
 function clearAnimationTimers() {
+  clearAutoActionTimer();
   state.animationTimers.forEach((t) => clearTimeout(t));
   state.animationTimers = [];
   state.isAnimating = false;
@@ -870,10 +982,13 @@ function applyMatchResponseWithAnimation(newData) {
   if (events.length === 0) {
     renderMatchView(null);
     if (newData.phase === "wait_user_call") {
-      playSFX("callPrompt");
+      if (!(newData.pending_call && !newData.pending_call.can_ron && state.noCall)) {
+        playSFX("callPrompt");
+      }
     } else if (newData.phase === "round_end") {
       playRoundEndSFX(newData);
     }
+    scheduleAutoMatchAction(newData);
     return;
   }
 
@@ -954,10 +1069,13 @@ function applyMatchResponseWithAnimation(newData) {
     hideBoardEventCallout();
     renderMatchView(null);
     if (newData.phase === "wait_user_call") {
-      playSFX("callPrompt");
+      if (!(newData.pending_call && !newData.pending_call.can_ron && state.noCall)) {
+        playSFX("callPrompt");
+      }
     } else if (newData.phase === "round_end") {
       playRoundEndSFX(newData);
     }
+    scheduleAutoMatchAction(newData);
   }, totalWait);
   state.animationTimers.push(finalTimer);
 }
@@ -969,9 +1087,13 @@ async function fetchMatchState() {
 }
 
 async function startNewRound(resetMatch = false) {
+  clearAutoActionTimer();
+  setMobileSettingsOpen(false);
   playSFX("roundStart");
   state.riichiArmed = false;
   state.lastSeatToasts = {};
+  state.manualHandOrder = [];
+  state.manualHandRoundKey = "";
   const params = new URLSearchParams();
   params.set("reset_match", resetMatch ? "true" : "false");
   params.set("rule_profile", state.ruleProfile);
@@ -988,6 +1110,7 @@ async function startNewRound(resetMatch = false) {
 
 async function sendUserDiscard(tileId) {
   if (state.isAnimating) return;
+  clearAutoActionTimer();
   const declareRiichi = state.riichiArmed;
   state.riichiArmed = false;
   const res = await fetch("/api/game/discard", {
@@ -1001,6 +1124,7 @@ async function sendUserDiscard(tileId) {
 
 async function sendUserTsumo() {
   if (state.isAnimating) return;
+  clearAutoActionTimer();
   const res = await fetch("/api/game/tsumo", { method: "POST" });
   const data = await res.json();
   applyMatchResponseWithAnimation(data);
@@ -1408,13 +1532,9 @@ function renderMatchView(animStepIdx = null) {
       });
     }
 
+    // シンプルな1行通知のみ表示（ボタンは #match-action-buttons 側の1箇所だけに統一して二重表示を防止）
     callBanner.classList.remove("hidden");
-    callBanner.innerHTML = `
-      <div style="margin-bottom:8px;">
-        📣 <strong>鳴き・和了チャンス！</strong> ${call.from_name} が切った <strong>【${call.discard_tile.name}】</strong> に対して <strong>${availLabels.join("・")}</strong> が可能です！
-      </div>
-      <div id="banner-call-buttons" style="display:flex; justify-content:center; gap:10px; flex-wrap:wrap;"></div>`;
-    buildCallActionButtons(data, callBanner.querySelector("#banner-call-buttons"), true);
+    callBanner.innerHTML = `📣 <strong>${call.discard_tile.name}</strong>：${availLabels.join("・")}`;
   } else if (
     !state.isAnimating &&
     data.phase === "wait_user_discard" &&
@@ -1426,29 +1546,67 @@ function renderMatchView(animStepIdx = null) {
       (k.highlight_ids || []).forEach((id) => callableHandMap.set(id, "カン可"));
     });
     callBanner.classList.remove("hidden");
-    callBanner.innerHTML = `🔥 <strong>カン可能！</strong> 手牌の <strong>${kanNames.join("・")}</strong> でカンを行えます！`;
+    callBanner.innerHTML = `🔥 カン可能：<strong>${kanNames.join("・")}</strong>`;
   } else {
     callBanner.classList.add("hidden");
   }
 
-  // ステータスバーのアクションボタン
+  // ステータスバーのアクションボタン（鳴き・立直・カン・和了の唯一のボタン表示箇所）
   const actContainer = document.getElementById("match-action-buttons");
   actContainer.innerHTML = "";
   buildCallActionButtons(data, actContainer, isCallReady);
 
-  // 手牌描画
+  // 手牌描画（自動理牌 ON/OFF 対応）
   const userHandEl = document.getElementById("match-user-hand");
   userHandEl.innerHTML = "";
   const userHand = [...(data.players[0].hand || [])];
   const lastDrawnId = data.last_drawn_tile ? data.last_drawn_tile.id : null;
-  let sortedHand = userHand;
-  if (lastDrawnId !== null) {
-    const withoutDrawn = userHand.filter((t) => t.id !== lastDrawnId);
-    const drawnObj = userHand.find((t) => t.id === lastDrawnId);
-    sortedHand = state.isAnimating ? withoutDrawn : drawnObj ? [...withoutDrawn, drawnObj] : userHand;
+  const roundKey = `${data.match_id || ""}_${data.round_label || ""}_${data.honba || 0}`;
+  if (state.manualHandRoundKey !== roundKey) {
+    state.manualHandRoundKey = roundKey;
+    state.manualHandOrder = userHand.map((t) => t.id);
   }
 
+  let orderedHand;
+  if (state.autoSort) {
+    if (lastDrawnId !== null) {
+      const withoutDrawn = userHand.filter((t) => t.id !== lastDrawnId);
+      const drawnObj = userHand.find((t) => t.id === lastDrawnId);
+      orderedHand = state.isAnimating ? withoutDrawn : drawnObj ? [...withoutDrawn, drawnObj] : userHand;
+    } else {
+      orderedHand = userHand;
+    }
+    state.manualHandOrder = orderedHand.map((t) => t.id);
+  } else {
+    // 自動理牌OFF: 現在の並び順を維持し、新規ツモ牌だけ右端に追加・切った牌は除外
+    const byId = new Map(userHand.map((t) => [t.id, t]));
+    const kept = [];
+    for (const tid of state.manualHandOrder) {
+      if (byId.has(tid) && !(state.isAnimating && tid === lastDrawnId)) {
+        kept.push(byId.get(tid));
+        byId.delete(tid);
+      }
+    }
+    const remaining = Array.from(byId.values()).filter((t) => !(state.isAnimating && t.id === lastDrawnId));
+    // lastDrawnId は必ず一番右端へ
+    const nonDrawnNew = remaining.filter((t) => t.id !== lastDrawnId);
+    const drawnNew = remaining.find((t) => t.id === lastDrawnId);
+    orderedHand = [...kept, ...nonDrawnNew];
+    if (drawnNew) orderedHand.push(drawnNew);
+    // すでに kept の中に lastDrawnId がいた場合も右端へ寄せる
+    if (!state.isAnimating && lastDrawnId !== null && orderedHand.some((t) => t.id === lastDrawnId)) {
+      const idxD = orderedHand.findIndex((t) => t.id === lastDrawnId);
+      if (idxD >= 0 && idxD !== orderedHand.length - 1) {
+        const [dObj] = orderedHand.splice(idxD, 1);
+        orderedHand.push(dObj);
+      }
+    }
+    state.manualHandOrder = orderedHand.map((t) => t.id);
+  }
+  const sortedHand = orderedHand;
+
   const allowedRiichiSet = new Set(data.riichi_discard_ids || []);
+  const userIsRiichi = Boolean(data.players[0].is_riichi);
 
   const effectiveCoach = state.coachEnabled && !state.blindMode;
 
@@ -1466,6 +1624,7 @@ function renderMatchView(animStepIdx = null) {
     const canDiscardClick =
       !state.isAnimating &&
       data.phase === "wait_user_discard" &&
+      (!userIsRiichi || tile.id === lastDrawnId) &&
       (!state.riichiArmed || allowedRiichiSet.has(tile.id));
 
     const isCallableHand = callableHandMap.has(tile.id);
@@ -1480,16 +1639,16 @@ function renderMatchView(animStepIdx = null) {
 
     const el = createTileElement(tile, {
       clickable: Boolean(tileClickHandler),
-      showAiBar: !state.isAnimating && effectiveCoach && data.phase === "wait_user_discard",
+      showAiBar: !state.isAnimating && effectiveCoach && data.phase === "wait_user_discard" && !userIsRiichi,
       aiCandidate: cand,
       isTsumoGap: isTsumoTile,
       isCallableHand,
       callableLabel: callableHandMap.get(tile.id) || "",
-      highlightBest: isBest,
+      highlightBest: isBest && !userIsRiichi,
       onClick: tileClickHandler,
     });
-    if (state.riichiArmed && !allowedRiichiSet.has(tile.id)) {
-      el.style.opacity = "0.35";
+    if ((state.riichiArmed && !allowedRiichiSet.has(tile.id)) || (userIsRiichi && lastDrawnId !== null && tile.id !== lastDrawnId)) {
+      el.style.opacity = "0.45";
     }
     userHandEl.appendChild(el);
   });
@@ -3595,6 +3754,64 @@ window.addEventListener("DOMContentLoaded", () => {
       const next = !(tb && tb.classList.contains("mobile-toolbar-open"));
       if (next) setMobileCoachOpen(false);
       setMobileSettingsOpen(next);
+    });
+  }
+  const closeMobSettingsBtn = document.getElementById("btn-close-mobile-settings");
+  if (closeMobSettingsBtn) {
+    closeMobSettingsBtn.addEventListener("click", () => setMobileSettingsOpen(false));
+  }
+  const mobSettingsBackdrop = document.getElementById("mobile-settings-backdrop");
+  if (mobSettingsBackdrop) {
+    mobSettingsBackdrop.addEventListener("click", () => setMobileSettingsOpen(false));
+  }
+  const checkUpdateBtn = document.getElementById("btn-check-app-update");
+  if (checkUpdateBtn) {
+    checkUpdateBtn.addEventListener("click", () => {
+      playSFX("uiClick");
+      if (typeof window.checkForAppUpdate === "function") {
+        window.checkForAppUpdate(true);
+      } else {
+        window.location.reload();
+      }
+    });
+  }
+
+  // 雀魂風ワンタップ自動化トグル（自動和了・鳴きなし・自動理牌）
+  syncAutoAssistUI();
+  const btnAutoWin = document.getElementById("btn-toggle-auto-win");
+  if (btnAutoWin) {
+    btnAutoWin.addEventListener("click", () => {
+      state.autoWin = !state.autoWin;
+      localStorage.setItem("janshin_auto_win", state.autoWin ? "true" : "false");
+      playSFX("uiClick");
+      syncAutoAssistUI();
+      if (state.autoWin && state.matchData && !state.isAnimating) {
+        scheduleAutoMatchAction(state.matchData);
+      }
+    });
+  }
+  const btnNoCall = document.getElementById("btn-toggle-no-call");
+  if (btnNoCall) {
+    btnNoCall.addEventListener("click", () => {
+      state.noCall = !state.noCall;
+      localStorage.setItem("janshin_no_call", state.noCall ? "true" : "false");
+      playSFX("uiClick");
+      syncAutoAssistUI();
+      if (state.noCall && state.matchData && !state.isAnimating) {
+        scheduleAutoMatchAction(state.matchData);
+      }
+    });
+  }
+  const btnAutoSort = document.getElementById("btn-toggle-auto-sort");
+  if (btnAutoSort) {
+    btnAutoSort.addEventListener("click", () => {
+      state.autoSort = !state.autoSort;
+      localStorage.setItem("janshin_auto_sort", state.autoSort ? "true" : "false");
+      playSFX("uiClick");
+      syncAutoAssistUI();
+      if (state.matchData && !state.isAnimating) {
+        renderMatchView(null);
+      }
     });
   }
   document.addEventListener("click", (ev) => {

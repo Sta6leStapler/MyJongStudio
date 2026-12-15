@@ -11,9 +11,17 @@
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <link rel="apple-touch-icon" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=20261216h" />
+  <link rel="stylesheet" href="./styles.css?v=20261216i" />
 </head>
 <body>
+  <!-- アプリ内アップデート通知バナー（GitHub Pages / PWA用） -->
+  <div id="app-update-banner" class="app-update-banner hidden" role="alert">
+    <span>🆕 新しいバージョンが公開されました</span>
+    <div style="display:flex; gap:6px; align-items:center;">
+      <button type="button" id="btn-app-update-now" class="btn btn-primary btn-xs">🔄 今すぐ更新</button>
+      <button type="button" id="btn-app-update-dismiss" class="btn btn-outline btn-xs">✕</button>
+    </div>
+  </div>
   <!-- Pyodide (ブラウザ内Python) 起動ローディングオーバーレイ（GitHub Pages版のみ表示） -->
   <div id="pyodide-boot-overlay" class="pyodide-boot-overlay hidden" role="status" aria-live="polite">
     <div class="pyodide-boot-card">
@@ -252,7 +260,17 @@
             <div class="mobile-coach-mini-tip hidden" id="mobile-coach-mini-tip"></div>
           </div>
 
+          <!-- スマホ設定ポップアップ用背景（外側タップで閉じる） -->
+          <div class="mobile-settings-backdrop hidden" id="mobile-settings-backdrop"></div>
+
           <div class="table-toolbar" id="match-table-toolbar">
+            <div class="mobile-settings-header">
+              <strong>⚙️ 対局設定・メニュー</strong>
+              <div style="display:flex; gap:6px; align-items:center;">
+                <button type="button" id="btn-check-app-update" class="btn btn-outline btn-xs">🔄 更新確認</button>
+                <button type="button" id="btn-close-mobile-settings" class="btn btn-secondary btn-xs">✕ 閉じる</button>
+              </div>
+            </div>
             <div class="toolbar-left" style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
               <label style="font-size:0.8rem; color:#cbd5e1; display:inline-flex; align-items:center; gap:4px;">
                 形式:
@@ -423,6 +441,13 @@
                   <span class="riichi-pill hidden" id="p0-riichi">立直中</span>
                   <span class="shanten-badge" id="match-shanten-badge">1シャンテン</span>
                   <span class="action-toast hidden" id="p0-toast"></span>
+                </div>
+
+                <!-- 雀魂風ワンタップ自動化トグル（自動和了・鳴きなし・自動理牌） -->
+                <div class="auto-assist-toggles" id="match-auto-assist">
+                  <button type="button" class="assist-pill-btn" id="btn-toggle-auto-win" title="ツモ・ロン可能時に自動で和了します">自動和了</button>
+                  <button type="button" class="assist-pill-btn" id="btn-toggle-no-call" title="ポン・チー・カンを自動スキップします（ロン時は停止）">鳴きなし</button>
+                  <button type="button" class="assist-pill-btn active" id="btn-toggle-auto-sort" title="手牌を自動で萬子・筒子・索子・字牌順に並べ替えます">自動理牌</button>
                 </div>
 
                 <!-- アクションボタン群（ツモ・リーチ・ポン・チー・カン・ロン） -->
@@ -1004,10 +1029,10 @@
     </div>
   </div>
 
-  <script src="./api_client.js?v=20261216h"></script>
-  <script src="./sound_engine.js?v=20261216h"></script>
-  <script src="./app.js?v=20261216h"></script>
-  <script src="./riichi_reading.js?v=20261216h"></script>
+  <script src="./api_client.js?v=20261216i"></script>
+  <script src="./sound_engine.js?v=20261216i"></script>
+  <script src="./app.js?v=20261216i"></script>
+  <script src="./riichi_reading.js?v=20261216i"></script>
 </body>
 </html>
 
