@@ -154,6 +154,9 @@
       renderTilePicker();
       updateSelectedSummary();
       startTimer();
+      if (typeof window.scheduleMobileLayoutFit === "function") {
+        window.scheduleMobileLayoutFit();
+      }
     } catch (err) {
       console.error("Failed to load riichi reading problem:", err);
       const roundEl = document.getElementById("rr-cb-round-label");
@@ -363,6 +366,7 @@
       }
     }
 
+    if (window.SoundEngine) window.SoundEngine.play("tileTap");
     renderTilePicker();
     updateSelectedSummary();
   }
@@ -518,6 +522,10 @@
       if (submitBtn) submitBtn.textContent = "✅ 解答済み";
       renderTilePicker();
       renderResultAndExplanation(data.evaluation, data.solution);
+      if (window.SoundEngine) {
+        const sc = data.evaluation && typeof data.evaluation.score === "number" ? data.evaluation.score : 0;
+        window.SoundEngine.play(sc >= 80 ? "correct" : "wrong");
+      }
     } catch (err) {
       console.error("Failed to submit answer:", err);
       if (submitBtn) {

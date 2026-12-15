@@ -42,10 +42,35 @@ const state = {
   armedTileEl: null,
 };
 
+function playSFX(name) {
+  if (window.SoundEngine && typeof window.SoundEngine.play === "function") {
+    window.SoundEngine.play(name);
+  }
+}
+
+function playRoundEndSFX(data) {
+  if (!data || data.phase !== "round_end" || !data.round_result) return;
+  const rr = data.round_result;
+  if (rr.type === "draw") {
+    playSFX("draw");
+  } else if (rr.winner_seat === 0 || (rr.winner_name && rr.winner_name.includes("あなた"))) {
+    playSFX("win");
+  } else {
+    playSFX("dealIn");
+  }
+}
+
 function isMobileUIActive() {
   if (state.uiMode === "mobile") return true;
   if (state.uiMode === "desktop") return false;
-  return window.innerWidth <= 820;
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  // 縦長スマホ (<= 860px) だけでなく、横向きスマホ (高さ <= 540px かつ 幅 <= 1050px) も自動でスマホUIにする
+  return w <= 860 || (h <= 540 && w <= 1050);
+}
+
+function isMobileLandscapeActive() {
+  return isMobileUIActive() && window.innerWidth > window.innerHeight;
 }
 
 function clearArmedTile() {
@@ -61,6 +86,118 @@ function syncUISwitcherUI() {
   });
 }
 
+let _mobileFitRaf = null;
+function scheduleMobileLayoutFit() {
+  if (_mobileFitRaf) cancelAnimationFrame(_mobileFitRaf);
+  _mobileFitRaf = requestAnimationFrame(() => {
+    _mobileFitRaf = null;
+    fitMobileMatchBoard();
+    fitMobileRiichiTable();
+  });
+}
+window.scheduleMobileLayoutFit = scheduleMobileLayoutFit;
+
+function fitMobileMatchBoard() {
+  const scaler = document.getElementById("center-arena-scaler");
+  const arena = document.getElementById("center-arena");
+  const board = document.getElementById("mahjong-board-root");
+  if (!scaler || !arena || !board) return;
+
+  if (!isMobileUIActive()) {
+    scaler.style.width = "";
+    scaler.style.height = "";
+    arena.style.transform = "";
+    return;
+  }
+
+  const tabMatch = document.getElementById("tab-match");
+  if (!tabMatch || !tabMatch.classList.contains("active")) return;
+
+  const vw = window.visualViewport ? window.visualViewport.width : window.innerWidth;
+  const vh = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+  const landscape = isMobileLandscapeActive();
+
+  // 自然サイズ (PC標準の4方向河+中央卓盤 = 522 x 522)
+  const NAT_W = 522;
+  const NAT_H = 522;
+
+  const headerH = document.querySelector(".app-header")?.getBoundingClientRect().height || 0;
+  const mobBarH = document.getElementById("mobile-match-bar")?.getBoundingClientRect().height || 0;
+  const seatTopH = document.getElementById("seat-2")?.getBoundingClientRect().height || 0;
+  const userAreaH = document.getElementById("seat-0")?.getBoundingClientRect().height || 135;
+  const navEl = document.querySelector(".main-nav");
+  const navRect = navEl ? navEl.getBoundingClientRect() : { width: 0, height: 0 };
+
+  let availW;
+  let availH;
+
+  if (landscape) {
+    // 横画面: 左ナビレール(navRect.width) と 左右の上家/下家コンパクト席(各約108px) を除いた幅
+    const seatLeftW = document.getElementById("seat-3")?.getBoundingClientRect().width || 108;
+    const seatRightW = document.getElementById("seat-1")?.getBoundingClientRect().width || 108;
+    availW = Math.max(160, vw - navRect.width - seatLeftW - seatRightW - 28);
+    availH = Math.max(140, vh - headerH - mobBarH - seatTopH - userAreaH - 22);
+  } else {
+    // 縦画面: 上家・下家は上部に横並び配置されるのでその高さを引く
+    const seatLeftH = document.getElementById("seat-3")?.getBoundingClientRect().height || 34;
+    availW = Math.max(200, board.clientWidth - 14);
+    availH = Math.max(170, vh - headerH - mobBarH - seatTopH - seatLeftH - userAreaH - navRect.height - 30);
+  }
+
+  const scale = Math.max(0.28, Math.min(1, availW / NAT_W, availH / NAT_H));
+  scaler.style.width = `${Math.floor(NAT_W * scale)}px`;
+  scaler.style.height = `${Math.floor(NAT_H * scale)}px`;
+  arena.style.transform = `scale(${scale.toFixed(4)})`;
+}
+
+function fitMobileRiichiTable() {
+  const scaler = document.getElementById("rr-table-scaler");
+  const table = document.getElementById("rr-mahjong-table");
+  const felt = document.getElementById("rr-table-felt");
+  if (!scaler || !table || !felt) return;
+
+  if (!isMobileUIActive()) {
+    scaler.style.width = "";
+    scaler.style.height = "";
+    table.style.transform = "";
+    return;
+  }
+
+  const tabRr = document.getElementById("tab-riichi-reading");
+  if (!tabRr || !tabRr.classList.contains("active")) return;
+
+  // 一旦スケール解除して自然幅・自然高さを取得
+  table.style.transform = "none";
+  const natW = Math.max(table.scrollWidth, table.offsetWidth, 640);
+  const natH = Math.max(table.scrollHeight, table.offsetHeight, 560);
+
+  const availW = Math.max(240, felt.clientWidth - 12);
+  const vh = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+  const maxH = isMobileLandscapeActive() ? vh * 0.72 : vh * 0.52;
+  const scale = Math.max(0.32, Math.min(1, availW / natW, maxH / natH));
+
+  scaler.style.width = `${Math.floor(natW * scale)}px`;
+  scaler.style.height = `${Math.floor(natH * scale)}px`;
+  table.style.transform = `scale(${scale.toFixed(4)})`;
+}
+
+function setMobileCoachOpen(open) {
+  const sidebar = document.getElementById("match-coach-sidebar");
+  const btn = document.getElementById("btn-mob-toggle-coach");
+  if (!sidebar) return;
+  sidebar.classList.toggle("mobile-drawer-open", Boolean(open));
+  if (btn) btn.classList.toggle("active-mob-btn", Boolean(open));
+}
+
+function setMobileSettingsOpen(open) {
+  const toolbar = document.getElementById("match-table-toolbar");
+  const btn = document.getElementById("btn-mob-toggle-settings");
+  if (!toolbar) return;
+  toolbar.classList.toggle("mobile-toolbar-open", Boolean(open));
+  if (btn) btn.classList.toggle("active-mob-btn", Boolean(open));
+  scheduleMobileLayoutFit();
+}
+
 function applyUIMode(newMode = null, save = false) {
   if (newMode && ["auto", "mobile", "desktop"].includes(newMode)) {
     state.uiMode = newMode;
@@ -72,17 +209,28 @@ function applyUIMode(newMode = null, save = false) {
 
   const viewportMeta = document.getElementById("app-viewport");
   if (viewportMeta) {
-    if (state.uiMode === "desktop" && window.screen && window.screen.width <= 960) {
+    if (state.uiMode === "desktop" && window.screen && window.screen.width <= 1024) {
       viewportMeta.setAttribute("content", "width=1180, viewport-fit=cover");
     } else {
       viewportMeta.setAttribute("content", "width=device-width, initial-scale=1.0, viewport-fit=cover");
     }
   }
 
+  const vh = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+  document.documentElement.style.setProperty("--app-vh", `${Math.round(vh)}px`);
+
   const mobile = isMobileUIActive();
+  const landscape = mobile && window.innerWidth > window.innerHeight;
   document.body.classList.toggle("ui-mobile", mobile);
   document.body.classList.toggle("ui-desktop", !mobile);
+  document.body.classList.toggle("ui-mobile-landscape", landscape);
+  document.body.classList.toggle("ui-mobile-portrait", mobile && !landscape);
+  if (!mobile) {
+    setMobileCoachOpen(false);
+    setMobileSettingsOpen(false);
+  }
   syncUISwitcherUI();
+  scheduleMobileLayoutFit();
 }
 
 function syncRuleSwitcherUI() {
@@ -571,6 +719,7 @@ function createTileElement(tile, options = {}) {
           clearArmedTile();
           tileDiv.classList.add("tile-tap-armed");
           state.armedTileEl = tileDiv;
+          playSFX("tileTap");
         }
         return;
       }
@@ -630,6 +779,9 @@ document.querySelectorAll(".nav-btn").forEach((btn) => {
 });
 
 function switchTab(tab) {
+  if (state.activeTab !== tab) {
+    playSFX("uiClick");
+  }
   state.activeTab = tab;
   document.querySelectorAll(".nav-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.tab === tab);
@@ -653,6 +805,9 @@ function switchTab(tab) {
   } else if (tab === "dashboard") {
     loadDashboard();
   }
+  setMobileCoachOpen(false);
+  setMobileSettingsOpen(false);
+  scheduleMobileLayoutFit();
 }
 
 // ==================== 3. AI対局＆リアルタイム検討モード（段階的打牌アニメーション付） ====================
@@ -717,6 +872,11 @@ function applyMatchResponseWithAnimation(newData) {
   const events = newData.step_events || [];
   if (events.length === 0) {
     renderMatchView(null);
+    if (newData.phase === "wait_user_call") {
+      playSFX("callPrompt");
+    } else if (newData.phase === "round_end") {
+      playRoundEndSFX(newData);
+    }
     return;
   }
 
@@ -746,6 +906,7 @@ function applyMatchResponseWithAnimation(newData) {
           meldType: ev.meld_type,
         };
         showBoardEventCallout(ev);
+        playSFX("call");
       } else {
         state.lastSeatToasts[ev.seat] = {
           tileName: ev.tile.name,
@@ -754,8 +915,10 @@ function applyMatchResponseWithAnimation(newData) {
         };
         if (ev.is_riichi) {
           showBoardEventCallout(ev);
+          playSFX("riichi");
         } else {
           hideBoardEventCallout();
+          playSFX(ev.is_tsumogiri ? "tsumogiri" : "tileDiscard");
         }
       }
       // 各ステップ再生中は常にアニメーション中として描画（該当牌が切られる前の誤ったポン/チー通知を完全に防止）
@@ -793,6 +956,11 @@ function applyMatchResponseWithAnimation(newData) {
     state.activeStepEvent = null;
     hideBoardEventCallout();
     renderMatchView(null);
+    if (newData.phase === "wait_user_call") {
+      playSFX("callPrompt");
+    } else if (newData.phase === "round_end") {
+      playRoundEndSFX(newData);
+    }
   }, totalWait);
   state.animationTimers.push(finalTimer);
 }
@@ -804,6 +972,7 @@ async function fetchMatchState() {
 }
 
 async function startNewRound(resetMatch = false) {
+  playSFX("roundStart");
   state.riichiArmed = false;
   state.lastSeatToasts = {};
   const params = new URLSearchParams();
@@ -844,6 +1013,11 @@ async function sendUserCall(action, meldTileIds = null) {
   // 鳴きボタンが押されたらアニメーション中であっても即時キャンセルして実行する
   clearAnimationTimers();
   state.hoveredCallIds = null;
+  if (action === "skip") {
+    playSFX("uiClick");
+  } else if (action === "pon" || action === "chi" || action === "kan") {
+    playSFX("call");
+  }
   const res = await fetch("/api/game/call", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -856,6 +1030,7 @@ async function sendUserCall(action, meldTileIds = null) {
 async function sendUserSelfKan(tile34) {
   clearAnimationTimers();
   state.hoveredCallIds = null;
+  playSFX("call");
   const res = await fetch("/api/game/self_kan", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -1381,6 +1556,21 @@ function renderMatchView(animStepIdx = null) {
     });
   }
 
+  const mobileTip = document.getElementById("mobile-coach-mini-tip");
+  if (mobileTip) {
+    if (state.blindMode && data.phase !== "round_end") {
+      mobileTip.textContent = "🎯 ブラインド計測中";
+      mobileTip.classList.remove("hidden");
+    } else if (state.coachEnabled && coach && coach.best_choice && coach.best_choice.tile) {
+      const bc = coach.best_choice;
+      const riichiTag = coach.riichi_advice && coach.riichi_advice.riichi_prob >= 50 ? " ⚡立直推奨" : "";
+      mobileTip.textContent = `🤖 AI最善: 打${bc.tile.name} (${bc.ai_prob}%)${riichiTag}`;
+      mobileTip.classList.remove("hidden");
+    } else {
+      mobileTip.classList.add("hidden");
+    }
+  }
+
   // ログ描画
   const logsList = document.getElementById("match-logs-list");
   logsList.innerHTML = "";
@@ -1498,6 +1688,7 @@ function renderMatchView(animStepIdx = null) {
   } else {
     resCard.classList.add("hidden");
   }
+  scheduleMobileLayoutFit();
 }
 
 // ==================== 牌譜検討＆外部AI牌譜エクスポートモーダル ====================
@@ -2119,6 +2310,9 @@ function renderNanikiruProblem(chosenTile = null) {
   const banner = document.getElementById("nk-verdict-banner");
   const isOptimal = userCand && bestCand && userCand.tile.tile34 === bestCand.tile.tile34 && userCand.tile.aka === bestCand.tile.aka;
 
+  playSFX("tileDiscard");
+  setTimeout(() => playSFX(isOptimal ? "correct" : "wrong"), 90);
+
   if (isOptimal) {
     banner.className = "verdict-banner optimal";
     banner.innerHTML = `⭕ 大正解！ AI最推奨の <strong>【打 ${chosenTile.name}】</strong>（推奨度 ${bestCand.ai_prob}%）と完全一致しました！`;
@@ -2287,6 +2481,10 @@ function renderEfficiencyView(chosenTile = null) {
   const isOptimal = userCand && userCand.shanten_after === minSh && userCand.ukeire_count === maxUk;
 
   const banner = document.getElementById("eff-verdict-banner");
+  if (chosenTile) {
+    playSFX("tileDiscard");
+    setTimeout(() => playSFX(isOptimal ? "correct" : "wrong"), 90);
+  }
   if (isOptimal) {
     banner.className = "verdict-banner optimal";
     banner.innerHTML = `⭕ 最大受け入れ達成！ <strong>【打 ${userCand.tile.name}】</strong> で受け入れ <strong>${userCand.ukeire_types}種 ${userCand.ukeire_count}枚</strong>（良形率 ${userCand.good_shape_rate}%）です！`;
@@ -2810,6 +3008,7 @@ function handleDiagnosticTileClick(tile) {
   const q = state.diagSession.questions[state.diagIndex];
   if (!q) return;
   if (!document.getElementById("diag-instant-fb-box").classList.contains("hidden")) return;
+  playSFX("tileDiscard");
 
   // 1. 聴牌時のリーチ／ダマ2択問題
   if (q.question_type === "riichi_choice") {
@@ -2886,6 +3085,7 @@ function finalizeDiagnosticAnswer(ansObj) {
   if (state.diagInstantFeedback && q.question_type !== "betaori_seq") {
     const best = q.analysis.best_choice;
     const isMatch = best && ansObj.chosen_tile34 === best.tile.tile34 && ansObj.chosen_aka === best.tile.aka;
+    setTimeout(() => playSFX(isMatch ? "correct" : "wrong"), 90);
     let riichiNote = "";
     if (q.question_type === "riichi_choice" && q.analysis.riichi_advice) {
       const recR = q.analysis.riichi_advice.recommend_riichi ? "リーチ" : "ダマ";
@@ -2940,6 +3140,7 @@ async function finishDiagnosticSession() {
   state.diagFilterMissOnly = false;
   refreshMistakeBadge();
   renderDiagnosticReport(payload.report);
+  playSFX("win");
 }
 
 function renderDiagnosticReport(report) {
@@ -3352,22 +3553,54 @@ window.addEventListener("DOMContentLoaded", () => {
   document.querySelectorAll(".ui-seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       if (btn.dataset.ui) {
+        playSFX("uiClick");
         applyUIMode(btn.dataset.ui, true);
       }
     });
   });
   window.addEventListener("resize", () => {
-    if (state.uiMode === "auto") {
-      applyUIMode("auto", false);
-    }
+    applyUIMode(state.uiMode, false);
   });
   window.addEventListener("orientationchange", () => {
     setTimeout(() => {
-      if (state.uiMode === "auto") {
-        applyUIMode("auto", false);
-      }
-    }, 120);
+      applyUIMode(state.uiMode, false);
+    }, 150);
   });
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener("resize", () => {
+      applyUIMode(state.uiMode, false);
+    });
+  }
+
+  // スマホ向けコンパクト対局バーのボタン連携
+  const mobReset = document.getElementById("btn-mob-reset-match");
+  if (mobReset) mobReset.addEventListener("click", () => startNewRound(true));
+  const mobNewRound = document.getElementById("btn-mob-new-round");
+  if (mobNewRound) mobNewRound.addEventListener("click", () => startNewRound(false));
+  const mobPaifu = document.getElementById("btn-mob-paifu");
+  if (mobPaifu) mobPaifu.addEventListener("click", () => openPaifuModal("current"));
+  const mobCoachBtn = document.getElementById("btn-mob-toggle-coach");
+  if (mobCoachBtn) {
+    mobCoachBtn.addEventListener("click", () => {
+      const sidebar = document.getElementById("match-coach-sidebar");
+      const next = !(sidebar && sidebar.classList.contains("mobile-drawer-open"));
+      if (next) setMobileSettingsOpen(false);
+      setMobileCoachOpen(next);
+    });
+  }
+  const closeMobCoach = document.getElementById("btn-close-mobile-coach");
+  if (closeMobCoach) {
+    closeMobCoach.addEventListener("click", () => setMobileCoachOpen(false));
+  }
+  const mobSettingsBtn = document.getElementById("btn-mob-toggle-settings");
+  if (mobSettingsBtn) {
+    mobSettingsBtn.addEventListener("click", () => {
+      const tb = document.getElementById("match-table-toolbar");
+      const next = !(tb && tb.classList.contains("mobile-toolbar-open"));
+      if (next) setMobileCoachOpen(false);
+      setMobileSettingsOpen(next);
+    });
+  }
   document.addEventListener("click", (ev) => {
     if (state.armedTileEl && !ev.target.closest(".mj-tile")) {
       clearArmedTile();
@@ -3392,6 +3625,7 @@ window.addEventListener("DOMContentLoaded", () => {
   document.querySelectorAll(".rule-seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       if (btn.dataset.rule) {
+        playSFX("uiClick");
         setRuleProfile(btn.dataset.rule);
       }
     });

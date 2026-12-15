@@ -10,7 +10,9 @@ GitHub Pages 向けの静的サイト一式を dist/ ディレクトリにビル
 
 import inspect
 import os
+import re
 import shutil
+import time
 import zipfile
 from pathlib import Path
 
@@ -51,9 +53,12 @@ def build() -> None:
         else:
             shutil.copy2(item, dest)
 
-    # 2. dist/index.html に Pyodide 実行モードフラグを注入
+    # 2. dist/index.html と api_client.js にビルドバージョン（キャッシュバスター）＆Pyodideモードを注入
+    build_ver = time.strftime("%Y%m%d%H%M%S", time.gmtime())
+
     index_path = DIST_DIR / "index.html"
     html = index_path.read_text(encoding="utf-8")
+    html = re.sub(r"\?v=[A-Za-z0-9_-]+", f"?v={build_ver}", html)
     runtime_snippet = '  <script>window.__JANSHIN_RUNTIME__ = "pyodide";</script>\n'
     marker = '  <script src="./api_client.js'
     if runtime_snippet.strip() not in html:
@@ -62,6 +67,12 @@ def build() -> None:
         else:
             html = html.replace("</body>", runtime_snippet + "</body>", 1)
     index_path.write_text(html, encoding="utf-8")
+
+    api_client_path = DIST_DIR / "api_client.js"
+    if api_client_path.exists():
+        api_js = api_client_path.read_text(encoding="utf-8")
+        api_js = re.sub(r"\?v=[A-Za-z0-9_-]+", f"?v={build_ver}", api_js)
+        api_client_path.write_text(api_js, encoding="utf-8")
 
     # 3. backend/ と mahjong パッケージを dist/py_bundle.zip にまとめる
     bundle_path = DIST_DIR / "py_bundle.zip"

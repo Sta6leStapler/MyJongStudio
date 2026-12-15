@@ -11,7 +11,7 @@
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <link rel="apple-touch-icon" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=20261216e" />
+  <link rel="stylesheet" href="./styles.css?v=20261216g" />
 </head>
 <body>
   <!-- Pyodide (ブラウザ内Python) 起動ローディングオーバーレイ（GitHub Pages版のみ表示） -->
@@ -54,6 +54,8 @@
           <button type="button" class="ui-seg-btn" data-ui="desktop">💻 PC</button>
         </div>
       </div>
+
+      <button type="button" class="sound-toggle-btn" id="btn-sound-toggle" title="効果音 ON（タップでミュート）" aria-pressed="true">🔊</button>
     </div>
 
     <nav class="main-nav" aria-label="メインメニュー">
@@ -238,7 +240,19 @@
       <div class="match-layout">
         <!-- 左：麻雀卓 -->
         <div class="table-container">
-          <div class="table-toolbar">
+          <!-- スマホ向けコンパクト対局バー（PCでは非表示） -->
+          <div class="mobile-match-bar" id="mobile-match-bar">
+            <div class="mobile-match-actions">
+              <button type="button" class="btn btn-primary btn-xs" id="btn-mob-reset-match">🆕 新規</button>
+              <button type="button" class="btn btn-secondary btn-xs" id="btn-mob-new-round">🔄 次局</button>
+              <button type="button" class="btn btn-outline btn-xs" id="btn-mob-toggle-coach">🤖 AI検討</button>
+              <button type="button" class="btn btn-outline btn-xs" id="btn-mob-paifu">📼 牌譜</button>
+              <button type="button" class="btn btn-outline btn-xs" id="btn-mob-toggle-settings">⚙️ 設定</button>
+            </div>
+            <div class="mobile-coach-mini-tip hidden" id="mobile-coach-mini-tip"></div>
+          </div>
+
+          <div class="table-toolbar" id="match-table-toolbar">
             <div class="toolbar-left" style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
               <label style="font-size:0.8rem; color:#cbd5e1; display:inline-flex; align-items:center; gap:4px;">
                 形式:
@@ -323,7 +337,8 @@
               </div>
 
               <!-- 中央：4方向の河（6枚切り×3段）＋中央情報パネル -->
-              <div class="center-arena">
+              <div class="center-arena-scaler" id="center-arena-scaler">
+              <div class="center-arena" id="center-arena">
                 <!-- 対家の河 (180度回転) -->
                 <div class="river-slot river-slot-top">
                   <div class="river-6grid orient-top" id="p2-river"></div>
@@ -366,6 +381,7 @@
                 <div class="river-slot river-slot-bottom">
                   <div class="river-6grid orient-bottom" id="p0-river"></div>
                 </div>
+              </div>
               </div>
 
               <!-- 下家 (seat 1 / 右側: 左90度回転の手牌＆副露) -->
@@ -425,11 +441,14 @@
         </div>
 
         <!-- 右：リアルタイムAIコーチ＆打牌比較パネル -->
-        <aside class="coach-sidebar">
+        <aside class="coach-sidebar" id="match-coach-sidebar">
           <div class="panel-card">
             <div class="panel-header">
               <h3>🤖 リアルタイムAI検討 (Aegis-MJ)</h3>
-              <span class="turn-pill" id="coach-turn-pill">1巡目</span>
+              <div style="display:flex; align-items:center; gap:6px;">
+                <span class="turn-pill" id="coach-turn-pill">1巡目</span>
+                <button type="button" id="btn-close-mobile-coach" class="btn btn-outline btn-xs mobile-only-close">✕ 閉じる</button>
+              </div>
             </div>
             <div id="coach-commentary" class="ai-commentary-box">
               対局を開始しています...
@@ -611,7 +630,8 @@
           <div id="rr-error-banner" class="hint-banner hidden" style="border-color:#f43f5e; background:rgba(244,63,94,0.16); color:#fecdd3; margin-bottom:10px;"></div>
 
           <!-- 実戦麻雀卓ボード（中央に点数・本場・供託・場風/局・ドラ表示牌、周囲に4家の河） -->
-          <div class="rr-table-felt">
+          <div class="rr-table-felt" id="rr-table-felt">
+            <div class="rr-table-scaler" id="rr-table-scaler">
             <div class="rr-mahjong-table" id="rr-mahjong-table">
               <!-- 上：対面の河 -->
               <div class="rr-seat-area rr-seat-top" id="rr-seat-2">
@@ -684,6 +704,7 @@
                 </div>
                 <div class="rr-seat-plate" id="rr-plate-0"></div>
               </div>
+            </div>
             </div>
 
             <!-- 河の表示凡例 -->
@@ -983,9 +1004,10 @@
     </div>
   </div>
 
-  <script src="./api_client.js?v=20261216e"></script>
-  <script src="./app.js?v=20261216e"></script>
-  <script src="./riichi_reading.js?v=20261216e"></script>
+  <script src="./api_client.js?v=20261216g"></script>
+  <script src="./sound_engine.js?v=20261216g"></script>
+  <script src="./app.js?v=20261216g"></script>
+  <script src="./riichi_reading.js?v=20261216g"></script>
 </body>
 </html>
 
