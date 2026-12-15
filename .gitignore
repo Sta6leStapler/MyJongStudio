@@ -1,0 +1,20 @@
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+
+# GitHub Pages ビルド出力
+dist/
+
+# 個人のローカル学習データ・牌譜履歴（公開リポジトリに含めない）
+data/user_progress.json
+data/paifu_history/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

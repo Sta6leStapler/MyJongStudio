@@ -1,0 +1,1460 @@
+import random
+import time
+import uuid
+from datetime import datetime
+from typing import List, Dict, Optional, Any
+from mahjong.meld import Meld
+from backend.tiles import (
+    is_aka,
+    tile136_to_dict,
+    tile34_to_dict,
+    tiles136_to_counts34,
+    tiles136_to_hand_string,
+    get_dora_tile34,
+)
+from backend.engine import (
+    calculate_shanten,
+    get_ukeire_for_13_tiles,
+    evaluate_win_hand,
+)
+from backend.ai_brain import (
+    RULE_PROFILES,
+    normalize_rule_profile,
+    evaluate_hand_with_ai,
+    decide_ai_meld_call,
+    decide_ai_self_kan,
+    classify_decision_mistake,
+    evaluate_user_meld_decision,
+)
+from backend.storage import record_match_round
+from backend.paifu import (
+    save_paifu_record,
+    build_paifu_review_summary,
+    compute_rule_rankings,
+)
+
+WIND_NAMES = ["東", "南", "西", "北"]
+STARTING_WIND_TO_DEALER = {
+    "east": 0,   # 自分が東家 -> 親はseat 0
+    "south": 3,  # 自分が南家 -> 親はseat 3(上家)
+    "west": 2,   # 自分が西家 -> 親はseat 2(対家)
+    "north": 1,  # 自分が北家 -> 親はseat 1(下家)
+}
+AI_STYLES = {
+    1: "speed_furo",   # AI 雀神・颯 (下家): 速攻・副露型
+    2: "balanced",     # AI 雀神・凛 (対家): 現代バランス型
+    3: "value_menzen", # AI 雀神・巌 (上家): 門前・高打点型
+}
+
+
+class LocalMatchGame:
+    """
+    雀魂ルール準拠・ローカルAI 3人との対局＆リアルタイムAI検討エンジン
+    - 東風戦 / 半荘戦の選択
+    - 開始自風選択（ランダム / 東 / 南 / 西 / 北）
+    - 人間らしい3タイプのAI雀風（ポン・チー・暗槓・加槓・リーチ判断）
+    - 天鳳6 JSON / MJAI JSONL / 雀神スタジオ詳細検討用の全巡牌譜記録
+    """
+
+    def __init__(self):
+        self.match_mode: str = "tonpu"             # "tonpu" | "hanchan"
+        self.rule_profile: str = "last_avoid"      # "last_avoid" | "top_prize"
+        self.starting_wind_setting: str = "random" # "random" | "east" | "south" | "west" | "north"
+        self.initial_dealer_seat: int = 0
+        self.kyoku_index: int = 0                  # 0..3: 東1〜東4, 4..7: 南1〜南4
+        self.round_wind: int = 0                   # 0: 東, 1: 南
+        self.dealer_seat: int = 0                  # 0..3
+        self.honba: int = 0
+        self.riichi_sticks: int = 0
+        self.scores: List[int] = [25000, 25000, 25000, 25000]
+        self.player_names = [
+            "あなた (自家)",
+            "AI 雀神・颯 (下家)",
+            "AI 雀神・凛 (対家)",
+            "AI 雀神・巌 (上家)",
+        ]
+        self.step_events: List[Dict[str, Any]] = []
+        self.blind_mode: bool = False
+        self.match_ended: bool = False
+        self.match_summary: Optional[Dict[str, Any]] = None
+        self.match_id: str = ""
+        self.match_created_at: str = ""
+        self.match_rounds_paifu: List[Dict[str, Any]] = []
+        self.current_round_paifu: Optional[Dict[str, Any]] = None
+        self.next_kyoku_index: int = 0
+        self.next_honba: int = 0
+        self.start_new_round(reset_match=True, match_mode="tonpu", starting_wind="east")
+
+    def set_blind_mode(self, enabled: bool) -> Dict[str, Any]:
+        self.blind_mode = bool(enabled)
+        return self.get_public_state()
+
+    def set_rule_profile(self, rule_profile: str) -> Dict[str, Any]:
+        self.rule_profile = normalize_rule_profile(rule_profile)
+        return self.get_public_state()
+
+    def _max_kyoku(self) -> int:
+        return 4 if self.match_mode == "tonpu" else 8
+
+    def _round_label_from_index(self, kyoku_idx: int) -> str:
+        w = min(3, kyoku_idx // 4)
+        k = (kyoku_idx % 4) + 1
+        return f"{WIND_NAMES[w]}{k}局"
+
+    def _infer_score_situation(self, seat: int) -> str:
+        my_score = self.scores[seat]
+        max_other = max(self.scores[p] for p in range(4) if p != seat)
+        min_other = min(self.scores[p] for p in range(4) if p != seat)
+        is_late_match = self.kyoku_index >= (self._max_kyoku() - 2)
+        if my_score - max_other >= 7000 and is_late_match:
+            return "leading"
+        if min_other - my_score >= 6000 and is_late_match:
+            return "trailing"
+        if seat == self.dealer_seat:
+            return "dealer_attack"
+        return "flat"
+
+    def _resolve_initial_dealer(self, starting_wind: str) -> int:
+        if starting_wind in STARTING_WIND_TO_DEALER:
+            return STARTING_WIND_TO_DEALER[starting_wind]
+        return random.choice([0, 1, 2, 3])
+
+    def start_new_round(
+        self,
+        reset_match: bool = False,
+        match_mode: Optional[str] = None,
+        starting_wind: Optional[str] = None,
+        rule_profile: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        if match_mode in ("tonpu", "hanchan"):
+            self.match_mode = match_mode
+        if starting_wind in ("random", "east", "south", "west", "north"):
+            self.starting_wind_setting = starting_wind
+        if rule_profile in ("last_avoid", "top_prize"):
+            self.rule_profile = rule_profile
+
+        if reset_match or self.match_ended:
+            self.initial_dealer_seat = self._resolve_initial_dealer(self.starting_wind_setting)
+            self.kyoku_index = 0
+            self.next_kyoku_index = 0
+            self.honba = 0
+            self.next_honba = 0
+            self.riichi_sticks = 0
+            self.scores = [25000, 25000, 25000, 25000]
+            self.match_ended = False
+            self.match_summary = None
+            self.match_id = f"match_{int(time.time())}_{uuid.uuid4().hex[:6]}"
+            self.match_created_at = datetime.now().strftime("%Y-%m-%d %H:%M")
+            self.match_rounds_paifu = []
+        else:
+            self.kyoku_index = self.next_kyoku_index
+            self.honba = self.next_honba
+
+        self.round_wind = min(3, self.kyoku_index // 4)
+        self.dealer_seat = (self.initial_dealer_seat + self.kyoku_index) % 4
+
+        deck = list(range(136))
+        random.shuffle(deck)
+
+        # 王牌14枚を確保
+        self.dead_wall = deck[:14]
+        self.kan_count = 0
+        self.dora_indicators = [self.dead_wall[0]]
+        self.ura_indicators = [self.dead_wall[5]]
+        self.live_wall = deck[14:]
+
+        self.hands: List[List[int]] = [[], [], [], []]
+        for p in range(4):
+            self.hands[p] = sorted(self.live_wall[:13])
+            self.live_wall = self.live_wall[13:]
+
+        self.discards: List[List[Dict]] = [[], [], [], []]
+        self.melds: List[List[Dict]] = [[], [], [], []]
+        self.is_riichi = [False, False, False, False]
+        self.riichi_turn = [-1, -1, -1, -1]
+        self.furiten_temp = [False, False, False, False]
+
+        self.current_turn_seat = self.dealer_seat
+        self.turn_count = 1
+        self.last_drawn_tile: Optional[int] = None
+        self.last_discard_tile: Optional[int] = None
+        self.last_discard_seat: Optional[int] = None
+
+        self.phase = "playing"  # 'playing', 'wait_user_discard', 'wait_user_call', 'round_end'
+        self.pending_call_options: Dict[str, Any] = {}
+        self.round_result: Optional[Dict[str, Any]] = None
+        self.action_logs: List[str] = []
+        self.user_turn_reviews: List[Dict[str, Any]] = []
+        self.user_meld_reviews: List[Dict[str, Any]] = []
+        self._round_recorded = False
+        self.step_events = []
+
+        # 今局の牌譜レコーダーを初期化
+        self.current_round_paifu = {
+            "kyoku_index": self.kyoku_index,
+            "round_label": self._round_label_from_index(self.kyoku_index),
+            "round_wind": self.round_wind,
+            "dealer_seat": self.dealer_seat,
+            "honba": self.honba,
+            "riichi_sticks": self.riichi_sticks,
+            "scores_start": list(self.scores),
+            "dora_indicators": list(self.dora_indicators),
+            "ura_indicators": list(self.ura_indicators),
+            "initial_hands": [list(h) for h in self.hands],
+            "events": [],
+            "user_reviews": [],
+            "user_meld_reviews": [],
+            "result": None,
+            "result_public": None,
+        }
+
+        mode_ja = "東風戦" if self.match_mode == "tonpu" else "半荘戦"
+        user_wind_ja = WIND_NAMES[self._get_seat_wind(0)]
+        self.action_logs.append(
+            f"🀄 {self._round_label_from_index(self.kyoku_index)} {self.honba}本場 開始（{mode_ja} / あなた: {user_wind_ja}家）"
+        )
+
+        # 親の第1ツモを実行してAIの手番なら自動で進める
+        self._draw_tile(self.current_turn_seat)
+        self._advance_until_user_action()
+        return self.get_public_state()
+
+    def _record_paifu_event(self, ev: Dict[str, Any]) -> None:
+        if self.current_round_paifu is not None:
+            self.current_round_paifu["events"].append(ev)
+
+    def _get_seat_wind(self, seat: int) -> int:
+        return (seat - self.dealer_seat) % 4
+
+    def _get_visible34(self) -> List[int]:
+        vis = [0] * 34
+        for ind in self.dora_indicators:
+            vis[ind // 4] = min(4, vis[ind // 4] + 1)
+        for p in range(4):
+            for d in self.discards[p]:
+                t34 = d["tile"]["tile34"]
+                vis[t34] = min(4, vis[t34] + 1)
+            for m in self.melds[p]:
+                for t in m["tiles"]:
+                    t34 = t["tile34"]
+                    vis[t34] = min(4, vis[t34] + 1)
+        return vis
+
+    def _get_opponents_info(self, seat: int) -> List[Dict]:
+        opps = []
+        for p in range(4):
+            if p == seat:
+                continue
+            safe34 = [d["tile"]["tile34"] for d in self.discards[p]]
+            opps.append({
+                "seat": p,
+                "name": self.player_names[p],
+                "is_riichi": self.is_riichi[p],
+                "discards": [d["tile"]["id"] for d in self.discards[p]],
+                "safe_tiles34": safe34,
+                "melds": self.melds[p],
+            })
+        return opps
+
+    def _build_mahjong_melds(self, seat: int) -> List[Meld]:
+        result = []
+        for m in self.melds[seat]:
+            if m["type"] == "pon":
+                m_type = Meld.PON
+            elif m["type"] == "chi":
+                m_type = Meld.CHI
+            else:
+                m_type = Meld.KAN
+            t_ids = [t["id"] for t in m["tiles"]]
+            opened = m.get("opened", True)
+            result.append(Meld(meld_type=m_type, tiles=t_ids, opened=opened))
+        return result
+
+    def _can_win_on_tile(self, seat: int, win_tile136: int, is_tsumo: bool) -> Optional[Dict]:
+        full_tiles = sorted(self.hands[seat] + ([win_tile136] if not is_tsumo else []))
+        c34 = tiles136_to_counts34(full_tiles)
+        melds_cnt = len(self.melds[seat])
+        if calculate_shanten(c34, melds_cnt) != -1:
+            return None
+
+        if not is_tsumo:
+            if self.furiten_temp[seat]:
+                return None
+            hand13_c34 = tiles136_to_counts34(self.hands[seat])
+            uk = get_ukeire_for_13_tiles(hand13_c34, melds_count=melds_cnt)
+            waiting_t34s = {u["tile34"] for u in uk["tiles"]}
+            my_discard_t34s = {d["tile"]["tile34"] for d in self.discards[seat]}
+            if waiting_t34s & my_discard_t34s:
+                return None
+
+        melds_obj = self._build_mahjong_melds(seat)
+        all_tiles_for_calc = list(full_tiles)
+        for m in self.melds[seat]:
+            # 槓子(4枚)でもhand_calculatorには副露牌3枚（or 4枚）を正しく渡す
+            if m["type"] in ("ankan", "kakan", "daiminkan"):
+                all_tiles_for_calc.extend([t["id"] for t in m["tiles"][:4]])
+            else:
+                all_tiles_for_calc.extend([t["id"] for t in m["tiles"][:3]])
+
+        doras = list(self.dora_indicators) + (self.ura_indicators if self.is_riichi[seat] else [])
+        res = evaluate_win_hand(
+            tiles136=sorted(all_tiles_for_calc),
+            win_tile136=win_tile136,
+            melds=melds_obj,
+            dora_indicators136=doras,
+            is_tsumo=is_tsumo,
+            is_riichi=self.is_riichi[seat],
+            is_ippatsu=False,
+            player_wind=self._get_seat_wind(seat),
+            round_wind=self.round_wind,
+        )
+        if res.get("valid") and res.get("han", 0) >= 1:
+            return res
+        return None
+
+    def _draw_tile(self, seat: int, is_rinshan: bool = False) -> bool:
+        if not self.live_wall:
+            self._handle_exhaustive_draw()
+            return False
+
+        tile = self.live_wall.pop(0)
+        self.hands[seat].append(tile)
+        self.last_drawn_tile = tile
+        self.current_turn_seat = seat
+        self.furiten_temp[seat] = False
+        if seat == 0 and not is_rinshan:
+            self.turn_count = len(self.discards[0]) + 1
+        self._record_paifu_event({
+            "type": "tsumo",
+            "seat": seat,
+            "tile136": tile,
+            "is_rinshan": is_rinshan,
+        })
+        return True
+
+    def _reveal_new_dora(self) -> None:
+        if self.kan_count < 4:
+            self.kan_count += 1
+            new_ind = self.dead_wall[self.kan_count]
+            new_ura = self.dead_wall[5 + self.kan_count]
+            self.dora_indicators.append(new_ind)
+            self.ura_indicators.append(new_ura)
+            if self.current_round_paifu is not None:
+                self.current_round_paifu["dora_indicators"].append(new_ind)
+                self.current_round_paifu["ura_indicators"].append(new_ura)
+            self._record_paifu_event({"type": "dora", "indicator136": new_ind})
+            self.action_logs.append(f"✨ カンドラが開かれました: 表示牌 {tile136_to_dict(new_ind)['name']}")
+
+    def _execute_ai_self_kan(self, seat: int, kan_type: str, tile34: int) -> bool:
+        if len(self.live_wall) == 0 or self.kan_count >= 4:
+            return False
+
+        if kan_type == "ankan":
+            kan_tids = sorted([t for t in self.hands[seat] if t // 4 == tile34])
+            if len(kan_tids) != 4:
+                return False
+            for tid in kan_tids:
+                self.hands[seat].remove(tid)
+            self.melds[seat].append({
+                "type": "ankan",
+                "opened": False,
+                "tiles": [tile136_to_dict(t) for t in kan_tids],
+                "from_seat": seat,
+            })
+            self._record_paifu_event({
+                "type": "ankan",
+                "seat": seat,
+                "consumed_tiles136": kan_tids,
+            })
+            t_dict = tile34_to_dict(tile34)
+            self.action_logs.append(f"🔥 {self.player_names[seat]} が {t_dict['name']} を暗槓！")
+            self.step_events.append({
+                "type": "meld",
+                "meld_type": "ankan",
+                "seat": seat,
+                "player_name": self.player_names[seat],
+                "tile": t_dict,
+                "meld_index": len(self.melds[seat]) - 1,
+                "remaining_tiles_after": len(self.live_wall),
+            })
+        else:
+            fourth_tid = next((t for t in self.hands[seat] if t // 4 == tile34), None)
+            if fourth_tid is None:
+                return False
+            pon_meld = next(
+                (m for m in self.melds[seat] if m["type"] == "pon" and m["tiles"][0]["tile34"] == tile34),
+                None,
+            )
+            if pon_meld is None:
+                return False
+            prev_ids = [t["id"] for t in pon_meld["tiles"]]
+            self.hands[seat].remove(fourth_tid)
+            pon_meld["type"] = "kakan"
+            pon_meld["tiles"].append(tile136_to_dict(fourth_tid))
+            self._record_paifu_event({
+                "type": "kakan",
+                "seat": seat,
+                "tile136": fourth_tid,
+                "consumed_tiles136": prev_ids,
+            })
+            t_dict = tile136_to_dict(fourth_tid)
+            self.action_logs.append(f"🔥 {self.player_names[seat]} が {t_dict['name']} を加槓！")
+            self.step_events.append({
+                "type": "meld",
+                "meld_type": "kakan",
+                "seat": seat,
+                "player_name": self.player_names[seat],
+                "tile": t_dict,
+                "meld_index": self.melds[seat].index(pon_meld),
+                "remaining_tiles_after": len(self.live_wall),
+            })
+
+        self._reveal_new_dora()
+        return self._draw_tile(seat, is_rinshan=True)
+
+    def _advance_until_user_action(self) -> None:
+        safety_counter = 0
+        while self.phase not in ("round_end", "wait_user_discard", "wait_user_call") and safety_counter < 240:
+            safety_counter += 1
+            seat = self.current_turn_seat
+
+            if seat == 0:
+                self.phase = "wait_user_discard"
+                return
+
+            # AI (seat 1..3) の手番
+            if self.last_drawn_tile is not None:
+                win_res = self._can_win_on_tile(seat, self.last_drawn_tile, is_tsumo=True)
+                if win_res:
+                    self._finish_round_by_win(
+                        winner_seat=seat,
+                        loser_seat=None,
+                        win_tile136=self.last_drawn_tile,
+                        win_res=win_res,
+                        is_tsumo=True,
+                    )
+                    return
+
+                # AIの暗槓・加槓チェック
+                opps_ai = self._get_opponents_info(seat)
+                has_riichi_threat = any(opp.get("is_riichi", False) for opp in opps_ai)
+                kan_dec = decide_ai_self_kan(
+                    hand136=self.hands[seat],
+                    melds=self.melds[seat],
+                    is_riichi=self.is_riichi[seat],
+                    has_riichi_threat=has_riichi_threat,
+                    remaining_tiles=len(self.live_wall),
+                    kan_count=self.kan_count,
+                    ai_style=AI_STYLES.get(seat, "balanced"),
+                )
+                if kan_dec:
+                    if not self._execute_ai_self_kan(seat, kan_dec["kan_type"], kan_dec["tile34"]):
+                        return
+                    continue
+
+            if self.is_riichi[seat] and self.last_drawn_tile is not None:
+                discard_tid = self.last_drawn_tile
+                declare_riichi = False
+            else:
+                ai_eval = evaluate_hand_with_ai(
+                    tiles136=self.hands[seat],
+                    dora_indicators136=self.dora_indicators,
+                    visible34=self._get_visible34(),
+                    opponents=self._get_opponents_info(seat),
+                    round_wind=self.round_wind,
+                    seat_wind=self._get_seat_wind(seat),
+                    turn=max(1, len(self.discards[seat]) + 1),
+                    melds_count=len(self.melds[seat]),
+                    open_melds=self.melds[seat],
+                    score_situation=self._infer_score_situation(seat),
+                    ai_style=AI_STYLES.get(seat, "balanced"),
+                    rule_profile=self.rule_profile,
+                )
+                best_cand = ai_eval["best_choice"]
+                discard_tid = best_cand["tile"]["id"] if best_cand else self.hands[seat][-1]
+                declare_riichi = (
+                    not self.is_riichi[seat]
+                    and len(self.melds[seat]) == 0
+                    and self.scores[seat] >= 1000
+                    and len(self.live_wall) >= 4
+                    and best_cand is not None
+                    and best_cand["shanten_after"] == 0
+                    and best_cand["ukeire_count"] > 0
+                    and bool(ai_eval.get("riichi_advice", {}).get("recommend_riichi", False))
+                )
+
+            self._execute_discard(seat, discard_tid, declare_riichi)
+            if self.phase in ("round_end", "wait_user_call"):
+                return
+
+    def _check_ai_meld_calls(self, discard_tid: int, from_seat: int) -> bool:
+        """
+        他家AI（seat 1..3）がポンまたはチーを行うか判定し、鳴いた場合は状態を更新して True を返す
+        （優先順位: ポン ＞ チー）
+        """
+        if len(self.live_wall) < 4:
+            return False
+
+        vis34 = self._get_visible34()
+
+        # 1. AIのポンチェック
+        for offset in range(1, 4):
+            ai_seat = (from_seat + offset) % 4
+            if ai_seat == 0 or self.is_riichi[ai_seat]:
+                continue
+            rel = (from_seat - ai_seat) % 4
+            opps_ai = self._get_opponents_info(ai_seat)
+            has_riichi = any(o.get("is_riichi", False) for o in opps_ai)
+            decision = decide_ai_meld_call(
+                hand136=self.hands[ai_seat],
+                melds=self.melds[ai_seat],
+                discard_tid=discard_tid,
+                from_seat_rel=rel,
+                dora_indicators136=self.dora_indicators,
+                round_wind=self.round_wind,
+                seat_wind=self._get_seat_wind(ai_seat),
+                turn=max(1, len(self.discards[ai_seat]) + 1),
+                visible34=vis34,
+                has_riichi_threat=has_riichi,
+                score_situation=self._infer_score_situation(ai_seat),
+                ai_style=AI_STYLES.get(ai_seat, "balanced"),
+                rule_profile=self.rule_profile,
+            )
+            if decision and decision["type"] == "pon":
+                self._execute_ai_meld(ai_seat, from_seat, discard_tid, "pon", decision["meld_tile_ids"])
+                return True
+
+        # 2. AIのチーチェック（直後の下家AIのみ）
+        next_seat = (from_seat + 1) % 4
+        if next_seat != 0 and not self.is_riichi[next_seat]:
+            opps_ai = self._get_opponents_info(next_seat)
+            has_riichi = any(o.get("is_riichi", False) for o in opps_ai)
+            decision = decide_ai_meld_call(
+                hand136=self.hands[next_seat],
+                melds=self.melds[next_seat],
+                discard_tid=discard_tid,
+                from_seat_rel=3,
+                dora_indicators136=self.dora_indicators,
+                round_wind=self.round_wind,
+                seat_wind=self._get_seat_wind(next_seat),
+                turn=max(1, len(self.discards[next_seat]) + 1),
+                visible34=vis34,
+                has_riichi_threat=has_riichi,
+                score_situation=self._infer_score_situation(next_seat),
+                ai_style=AI_STYLES.get(next_seat, "balanced"),
+                rule_profile=self.rule_profile,
+            )
+            if decision and decision["type"] == "chi":
+                self._execute_ai_meld(next_seat, from_seat, discard_tid, "chi", decision["meld_tile_ids"])
+                return True
+
+        return False
+
+    def _execute_ai_meld(
+        self,
+        ai_seat: int,
+        from_seat: int,
+        discard_tid: int,
+        meld_type: str,
+        meld_tile_ids: List[int],
+    ) -> None:
+        actual_consumed: List[int] = []
+        for tid in meld_tile_ids:
+            if tid in self.hands[ai_seat]:
+                self.hands[ai_seat].remove(tid)
+                actual_consumed.append(tid)
+        if self.discards[from_seat]:
+            self.discards[from_seat][-1]["called"] = True
+
+        meld_tiles = sorted(actual_consumed + [discard_tid])
+        self.melds[ai_seat].append({
+            "type": meld_type,
+            "opened": True,
+            "tiles": [tile136_to_dict(t) for t in meld_tiles],
+            "called_tile": tile136_to_dict(discard_tid),
+            "from_seat": from_seat,
+        })
+        self._record_paifu_event({
+            "type": meld_type,
+            "seat": ai_seat,
+            "from_seat": from_seat,
+            "called_tile136": discard_tid,
+            "consumed_tiles136": actual_consumed,
+        })
+        call_ja = "ポン" if meld_type == "pon" else "チー"
+        t_dict = tile136_to_dict(discard_tid)
+        self.action_logs.append(f"📣 {self.player_names[ai_seat]} が {t_dict['name']} を{call_ja}！")
+        self.step_events.append({
+            "type": "meld",
+            "meld_type": meld_type,
+            "seat": ai_seat,
+            "from_seat": from_seat,
+            "player_name": self.player_names[ai_seat],
+            "tile": t_dict,
+            "meld_index": len(self.melds[ai_seat]) - 1,
+            "remaining_tiles_after": len(self.live_wall),
+        })
+        self.current_turn_seat = ai_seat
+        self.last_drawn_tile = None
+        self.phase = "playing"
+
+    def _execute_discard(self, seat: int, discard_tid: int, declare_riichi: bool = False) -> None:
+        if discard_tid not in self.hands[seat]:
+            target34 = discard_tid // 4
+            matches = [t for t in self.hands[seat] if t // 4 == target34]
+            discard_tid = matches[0] if matches else self.hands[seat][-1]
+
+        is_tsumogiri = (discard_tid == self.last_drawn_tile)
+        sorted_before = sorted([t for t in self.hands[seat] if t != self.last_drawn_tile])
+        if is_tsumogiri:
+            from_hand_index = len(sorted_before)
+        else:
+            try:
+                from_hand_index = sorted_before.index(discard_tid)
+            except ValueError:
+                from_hand_index = len(sorted_before) // 2
+
+        self.hands[seat].remove(discard_tid)
+        self.hands[seat].sort()
+
+        actual_riichi = bool(declare_riichi and not self.is_riichi[seat] and len(self.melds[seat]) == 0 and self.scores[seat] >= 1000)
+        if actual_riichi:
+            self.is_riichi[seat] = True
+            self.riichi_turn[seat] = len(self.discards[seat])
+            self.scores[seat] -= 1000
+            self.riichi_sticks += 1
+            self.action_logs.append(f"⚡ {self.player_names[seat]} がリーチを宣言！")
+
+        discard_obj = {
+            "tile": tile136_to_dict(discard_tid),
+            "is_riichi": actual_riichi,
+            "is_tsumogiri": is_tsumogiri,
+            "turn": len(self.discards[seat]) + 1,
+            "called": False,
+        }
+        self.discards[seat].append(discard_obj)
+        self.last_discard_tile = discard_tid
+        self.last_discard_seat = seat
+        self.last_drawn_tile = None
+
+        self._record_paifu_event({
+            "type": "dahai",
+            "seat": seat,
+            "tile136": discard_tid,
+            "is_tsumogiri": is_tsumogiri,
+            "is_riichi": actual_riichi,
+            "turn": discard_obj["turn"],
+        })
+
+        mode_ja = "ツモ切り" if is_tsumogiri else "手出し"
+        self.action_logs.append(
+            f"🀄 {self.player_names[seat]}: 打 {discard_obj['tile']['name']} ({mode_ja})"
+            + (" 【リーチ！】" if actual_riichi else "")
+        )
+
+        self.step_events.append({
+            "type": "discard",
+            "seat": seat,
+            "player_name": self.player_names[seat],
+            "tile": discard_obj["tile"],
+            "is_tsumogiri": is_tsumogiri,
+            "is_riichi": actual_riichi,
+            "from_hand_index": from_hand_index,
+            "discard_index": len(self.discards[seat]) - 1,
+            "remaining_tiles_after": len(self.live_wall),
+            "riichi_sticks_after": self.riichi_sticks,
+            "scores_after": list(self.scores),
+        })
+
+        # 1. ユーザーがロン可能か最優先チェック
+        user_ron = self._can_win_on_tile(0, discard_tid, is_tsumo=False) if seat != 0 else None
+
+        # 2. 他家AIのロンチェック（ユーザーがロンできない場合）
+        if not user_ron:
+            for offset in range(1, 4):
+                other = (seat + offset) % 4
+                if other == 0:
+                    continue
+                ai_ron = self._can_win_on_tile(other, discard_tid, is_tsumo=False)
+                if ai_ron:
+                    self._finish_round_by_win(
+                        winner_seat=other,
+                        loser_seat=seat,
+                        win_tile136=discard_tid,
+                        win_res=ai_ron,
+                        is_tsumo=False,
+                    )
+                    return
+
+        # 3. ユーザーがロンまたは鳴き（ポン・チー・大明槓）可能かチェック
+        if seat != 0:
+            user_calls = self._get_user_call_options(discard_tid, from_seat=seat)
+            if (
+                user_ron
+                or user_calls["can_pon"]
+                or user_calls["can_chi"]
+                or user_calls["can_kan"]
+            ):
+                self.phase = "wait_user_call"
+                highlight_ids = set()
+                for t in user_calls["pon_tiles"]:
+                    highlight_ids.add(t["id"])
+                for t in user_calls["kan_tiles"]:
+                    highlight_ids.add(t["id"])
+                for opt in user_calls["chi_options"]:
+                    for t in opt:
+                        highlight_ids.add(t["id"])
+
+                self.pending_call_options = {
+                    "discard_tile": tile136_to_dict(discard_tid),
+                    "from_seat": seat,
+                    "from_name": self.player_names[seat],
+                    "can_ron": user_ron is not None,
+                    "ron_info": user_ron,
+                    "can_pon": user_calls["can_pon"],
+                    "pon_tiles": user_calls["pon_tiles"],
+                    "can_kan": user_calls["can_kan"],
+                    "kan_tiles": user_calls["kan_tiles"],
+                    "can_chi": user_calls["can_chi"],
+                    "chi_options": user_calls["chi_options"],
+                    "highlight_hand_ids": list(highlight_ids),
+                }
+                return
+
+        # 4. AIのポン・チー判定
+        if self._check_ai_meld_calls(discard_tid, from_seat=seat):
+            return
+
+        # 5. 誰も鳴かなければ次の手番のツモへ進める
+        next_seat = (seat + 1) % 4
+        if self._draw_tile(next_seat):
+            self.phase = "playing"
+
+    def _get_user_call_options(self, discard_tid: int, from_seat: int) -> Dict[str, Any]:
+        if self.is_riichi[0] or len(self.live_wall) == 0:
+            return {
+                "can_pon": False,
+                "pon_tiles": [],
+                "can_kan": False,
+                "kan_tiles": [],
+                "can_chi": False,
+                "chi_options": [],
+            }
+
+        t34 = discard_tid // 4
+        same_tiles = [t for t in self.hands[0] if t // 4 == t34]
+        can_pon = len(same_tiles) >= 2
+        pon_tiles = [tile136_to_dict(t) for t in same_tiles[:2]] if can_pon else []
+
+        can_kan = len(same_tiles) >= 3 and self.kan_count < 4
+        kan_tiles = [tile136_to_dict(t) for t in same_tiles[:3]] if can_kan else []
+
+        chi_options = []
+        # チーは上家（seat=3）からの数牌のみ可能
+        if from_seat == 3 and t34 < 27:
+            suit_base = (t34 // 9) * 9
+            n = t34 % 9  # 0..8
+            patterns = []
+            if n >= 2:
+                patterns.append((suit_base + n - 2, suit_base + n - 1))
+            if 1 <= n <= 7:
+                patterns.append((suit_base + n - 1, suit_base + n + 1))
+            if n <= 6:
+                patterns.append((suit_base + n + 1, suit_base + n + 2))
+
+            for a34, b34 in patterns:
+                a_matches = [t for t in self.hands[0] if t // 4 == a34]
+                b_matches = [t for t in self.hands[0] if t // 4 == b34]
+                if a_matches and b_matches:
+                    chi_options.append([
+                        tile136_to_dict(a_matches[0]),
+                        tile136_to_dict(b_matches[0]),
+                    ])
+
+        return {
+            "can_pon": can_pon,
+            "pon_tiles": pon_tiles,
+            "can_kan": can_kan,
+            "kan_tiles": kan_tiles,
+            "can_chi": len(chi_options) > 0,
+            "chi_options": chi_options,
+        }
+
+    def _get_user_self_kan_options(self) -> List[Dict[str, Any]]:
+        if self.phase != "wait_user_discard" or len(self.live_wall) == 0 or self.kan_count >= 4:
+            return []
+
+        options = []
+        c34 = tiles136_to_counts34(self.hands[0])
+
+        for t34 in range(34):
+            if c34[t34] == 4:
+                tiles_4 = [t for t in self.hands[0] if t // 4 == t34]
+                options.append({
+                    "kan_type": "ankan",
+                    "tile34": t34,
+                    "tile": tile34_to_dict(t34),
+                    "tiles": [tile136_to_dict(t) for t in tiles_4],
+                    "highlight_ids": tiles_4,
+                })
+
+        if not self.is_riichi[0]:
+            for m in self.melds[0]:
+                if m["type"] == "pon":
+                    m_t34 = m["tiles"][0]["tile34"]
+                    fourth = [t for t in self.hands[0] if t // 4 == m_t34]
+                    if fourth:
+                        options.append({
+                            "kan_type": "kakan",
+                            "tile34": m_t34,
+                            "tile": tile136_to_dict(fourth[0]),
+                            "tiles": [tile136_to_dict(fourth[0])],
+                            "highlight_ids": fourth,
+                        })
+
+        return options
+
+    def user_self_kan(self, tile34: int) -> Dict[str, Any]:
+        self.step_events = []
+        options = self._get_user_self_kan_options()
+        opt = next((o for o in options if o["tile34"] == tile34), None)
+        if not opt:
+            return self.get_public_state()
+
+        if opt["kan_type"] == "ankan":
+            kan_tids = sorted([t for t in self.hands[0] if t // 4 == tile34])
+            for tid in kan_tids:
+                self.hands[0].remove(tid)
+            self.melds[0].append({
+                "type": "ankan",
+                "opened": False,
+                "tiles": [tile136_to_dict(t) for t in kan_tids],
+                "from_seat": 0,
+            })
+            self._record_paifu_event({
+                "type": "ankan",
+                "seat": 0,
+                "consumed_tiles136": kan_tids,
+            })
+            self.action_logs.append(f"🔥 あなたが {tile34_to_dict(tile34)['name']} を暗槓（アンカン）しました！")
+        else:
+            fourth_tid = next(t for t in self.hands[0] if t // 4 == tile34)
+            self.hands[0].remove(fourth_tid)
+            prev_ids: List[int] = []
+            for m in self.melds[0]:
+                if m["type"] == "pon" and m["tiles"][0]["tile34"] == tile34:
+                    prev_ids = [t["id"] for t in m["tiles"]]
+                    m["type"] = "kakan"
+                    m["tiles"].append(tile136_to_dict(fourth_tid))
+                    break
+            self._record_paifu_event({
+                "type": "kakan",
+                "seat": 0,
+                "tile136": fourth_tid,
+                "consumed_tiles136": prev_ids,
+            })
+            self.action_logs.append(f"🔥 あなたが {tile34_to_dict(tile34)['name']} を加槓（カカン）しました！")
+
+        self._reveal_new_dora()
+        self._draw_tile(0, is_rinshan=True)
+        self.phase = "wait_user_discard"
+        return self.get_public_state()
+
+    def user_discard(self, tile_id: int, declare_riichi: bool = False) -> Dict[str, Any]:
+        if self.phase != "wait_user_discard":
+            return self.get_public_state()
+
+        self.step_events = []
+
+        opps = self._get_opponents_info(0)
+        has_threat = any(opp.get("is_riichi", False) or len(opp.get("melds", [])) >= 2 for opp in opps)
+        ai_before = evaluate_hand_with_ai(
+            tiles136=self.hands[0],
+            dora_indicators136=self.dora_indicators,
+            visible34=self._get_visible34(),
+            opponents=opps,
+            round_wind=self.round_wind,
+            seat_wind=self._get_seat_wind(0),
+            turn=self.turn_count,
+            melds_count=len(self.melds[0]),
+            open_melds=self.melds[0],
+            score_situation=self._infer_score_situation(0),
+            rule_profile=self.rule_profile,
+        )
+        best_c = ai_before.get("best_choice")
+        chosen_t34 = tile_id // 4
+        chosen_aka = is_aka(tile_id)
+        chosen_cand = next(
+            (c for c in ai_before.get("candidates", []) if c["tile"]["id"] == tile_id or (c["tile"]["tile34"] == chosen_t34 and c["tile"]["aka"] == chosen_aka)),
+            None,
+        ) or next(
+            (c for c in ai_before.get("candidates", []) if c["tile"]["tile34"] == chosen_t34),
+            None,
+        )
+        if best_c and chosen_cand and not self.is_riichi[0]:
+            user_riichi_arg = declare_riichi if (ai_before.get("current_shanten") == 0 and len(self.melds[0]) == 0) else None
+            diag = classify_decision_mistake(
+                ai_eval=ai_before,
+                chosen_tile34=chosen_t34,
+                chosen_aka=chosen_aka,
+                has_threat=has_threat,
+                user_declared_riichi=user_riichi_arg,
+            )
+            # 牌譜検討用の軽量ボードスナップショットを保存
+            top_cands_compact = [
+                {
+                    "rank": c["rank"],
+                    "tile": c["tile"],
+                    "ai_prob": c["ai_prob"],
+                    "shanten_after": c["shanten_after"],
+                    "ukeire_types": c["ukeire_types"],
+                    "ukeire_count": c["ukeire_count"],
+                    "good_shape_rate": c["good_shape_rate"],
+                    "est_points": c["est_points"],
+                    "safety": {
+                        "danger_pct": c["safety"]["danger_pct"],
+                        "safety_tag": c["safety"]["safety_tag"],
+                        "detail_reason": c["safety"].get("detail_reason", ""),
+                    },
+                    "tags": c.get("tags", []),
+                }
+                for c in ai_before.get("candidates", [])[:6]
+            ]
+            review_entry = {
+                "turn": self.turn_count,
+                "round_label": self._round_label_from_index(self.kyoku_index),
+                "round_wind": self.round_wind,
+                "seat_wind": self._get_seat_wind(0),
+                "seat_wind_name": WIND_NAMES[self._get_seat_wind(0)],
+                "score_situation": self._infer_score_situation(0),
+                "rule_profile": self.rule_profile,
+                "dora_indicators": [tile136_to_dict(d) for d in self.dora_indicators],
+                "dora_tiles": [tile34_to_dict(get_dora_tile34(d // 4)) for d in self.dora_indicators],
+                "hand_str": tiles136_to_hand_string(self.hands[0]),
+                "hand": [tile136_to_dict(t) for t in sorted(self.hands[0])],
+                "user_melds": list(self.melds[0]),
+                "opponents_snapshot": [
+                    {
+                        "seat": p,
+                        "name": self.player_names[p],
+                        "wind": WIND_NAMES[self._get_seat_wind(p)],
+                        "score": self.scores[p],
+                        "is_riichi": self.is_riichi[p],
+                        "discards": [d["tile"] for d in self.discards[p]],
+                        "melds": list(self.melds[p]),
+                    }
+                    for p in range(4)
+                ],
+                "chosen_tile": chosen_cand["tile"],
+                "chosen_prob": chosen_cand["ai_prob"],
+                "chosen_ukeire": chosen_cand["ukeire_count"],
+                "chosen_riichi": bool(declare_riichi),
+                "best_tile": best_c["tile"],
+                "best_prob": best_c["ai_prob"],
+                "best_ukeire": best_c["ukeire_count"],
+                "is_match": diag["is_optimal"],
+                "ev_loss": diag["ev_loss"],
+                "severity": diag["severity"],
+                "score": diag["score"],
+                "mistake_tag": diag["mistake_tag"],
+                "mistake_label": diag["mistake_label"],
+                "skill_axis": diag["skill_axis"],
+                "diagnosis_reason": diag["diagnosis_reason"],
+                "commentary": ai_before.get("commentary", ""),
+                "riichi_advice": ai_before.get("riichi_advice"),
+                "focus_advices": ai_before.get("focus_advices", []),
+                "top_candidates": top_cands_compact,
+            }
+            self.user_turn_reviews.append(review_entry)
+
+        self._execute_discard(0, tile_id, declare_riichi)
+        if self.phase == "playing":
+            self._advance_until_user_action()
+        return self.get_public_state()
+
+    def user_tsumo(self) -> Dict[str, Any]:
+        if self.phase != "wait_user_discard" or self.last_drawn_tile is None:
+            return self.get_public_state()
+        self.step_events = []
+        win_res = self._can_win_on_tile(0, self.last_drawn_tile, is_tsumo=True)
+        if win_res:
+            self._finish_round_by_win(
+                winner_seat=0,
+                loser_seat=None,
+                win_tile136=self.last_drawn_tile,
+                win_res=win_res,
+                is_tsumo=True,
+            )
+        return self.get_public_state()
+
+    def user_call_action(self, action: str, meld_tile_ids: Optional[List[int]] = None) -> Dict[str, Any]:
+        if self.phase != "wait_user_call" or self.last_discard_tile is None or self.last_discard_seat is None:
+            return self.get_public_state()
+
+        self.step_events = []
+        discard_tid = self.last_discard_tile
+        from_seat = self.last_discard_seat
+
+        # 鳴き判断レビュー（ロン以外のポン/チー/スルー機会を記録）
+        if action in ("pon", "chi", "skip") and (
+            self.pending_call_options.get("can_pon") or self.pending_call_options.get("can_chi")
+        ):
+            rel = (from_seat - 0) % 4
+            meld_rev = evaluate_user_meld_decision(
+                hand136=self.hands[0],
+                melds=self.melds[0],
+                discard_tid=discard_tid,
+                from_seat_rel=rel,
+                dora_indicators136=self.dora_indicators,
+                round_wind=self.round_wind,
+                seat_wind=self._get_seat_wind(0),
+                user_action=action,
+                rule_profile=self.rule_profile,
+            )
+            meld_rev["turn"] = self.turn_count
+            self.user_meld_reviews.append(meld_rev)
+
+        if action == "ron":
+            win_res = self._can_win_on_tile(0, discard_tid, is_tsumo=False)
+            if win_res:
+                self.pending_call_options = {}
+                self._finish_round_by_win(
+                    winner_seat=0,
+                    loser_seat=from_seat,
+                    win_tile136=discard_tid,
+                    win_res=win_res,
+                    is_tsumo=False,
+                )
+                return self.get_public_state()
+
+        elif action in ("pon", "chi") and meld_tile_ids and len(meld_tile_ids) == 2:
+            actual_consumed: List[int] = []
+            for tid in meld_tile_ids:
+                if tid in self.hands[0]:
+                    self.hands[0].remove(tid)
+                    actual_consumed.append(tid)
+                else:
+                    t34 = tid // 4
+                    alt = next((h for h in self.hands[0] if h // 4 == t34), None)
+                    if alt is not None:
+                        self.hands[0].remove(alt)
+                        actual_consumed.append(alt)
+            if self.discards[from_seat]:
+                self.discards[from_seat][-1]["called"] = True
+
+            meld_tiles = sorted(actual_consumed + [discard_tid])
+            self.melds[0].append({
+                "type": action,
+                "opened": True,
+                "tiles": [tile136_to_dict(t) for t in meld_tiles],
+                "called_tile": tile136_to_dict(discard_tid),
+                "from_seat": from_seat,
+            })
+            self._record_paifu_event({
+                "type": action,
+                "seat": 0,
+                "from_seat": from_seat,
+                "called_tile136": discard_tid,
+                "consumed_tiles136": actual_consumed,
+            })
+            self.action_logs.append(f"📣 あなたが {tile136_to_dict(discard_tid)['name']} を{'ポン' if action == 'pon' else 'チー'}しました！")
+            self.pending_call_options = {}
+            self.current_turn_seat = 0
+            self.last_drawn_tile = None
+            self.phase = "wait_user_discard"
+            return self.get_public_state()
+
+        elif action == "kan" and meld_tile_ids and len(meld_tile_ids) == 3:
+            actual_consumed = []
+            for tid in meld_tile_ids:
+                if tid in self.hands[0]:
+                    self.hands[0].remove(tid)
+                    actual_consumed.append(tid)
+            if self.discards[from_seat]:
+                self.discards[from_seat][-1]["called"] = True
+
+            meld_tiles = sorted(actual_consumed + [discard_tid])
+            self.melds[0].append({
+                "type": "daiminkan",
+                "opened": True,
+                "tiles": [tile136_to_dict(t) for t in meld_tiles],
+                "called_tile": tile136_to_dict(discard_tid),
+                "from_seat": from_seat,
+            })
+            self._record_paifu_event({
+                "type": "daiminkan",
+                "seat": 0,
+                "from_seat": from_seat,
+                "called_tile136": discard_tid,
+                "consumed_tiles136": actual_consumed,
+            })
+            self.action_logs.append(f"🔥 あなたが {tile136_to_dict(discard_tid)['name']} を大明槓（カン）しました！")
+            self.pending_call_options = {}
+            self._reveal_new_dora()
+            self._draw_tile(0, is_rinshan=True)
+            self.phase = "wait_user_discard"
+            return self.get_public_state()
+
+        # skip の場合（ロン見逃しなら同巡フリテン設定）
+        if self.pending_call_options.get("can_ron"):
+            self.furiten_temp[0] = True
+
+        self.pending_call_options = {}
+
+        # ユーザーがスルーした後、他家AIがポン・チーするかチェック
+        if self._check_ai_meld_calls(discard_tid, from_seat=from_seat):
+            self._advance_until_user_action()
+            return self.get_public_state()
+
+        next_seat = (from_seat + 1) % 4
+        if self._draw_tile(next_seat):
+            self.phase = "playing"
+            self._advance_until_user_action()
+        return self.get_public_state()
+
+    def _finalize_round_progression(self, is_renchan: bool, is_draw: bool) -> None:
+        """局終了後の連荘・次局進行・東風戦/半荘戦の終局判定＆牌譜保存を行う"""
+        max_k = self._max_kyoku()
+        is_all_last = (self.kyoku_index == max_k - 1)
+        someone_busted = any(s < 0 for s in self.scores)
+
+        # オーラス親のアガリ止め / テンパイ止め（単独トップかつ30000点以上）
+        dealer_score = self.scores[self.dealer_seat]
+        other_max = max(self.scores[p] for p in range(4) if p != self.dealer_seat)
+        agari_yame = is_all_last and is_renchan and dealer_score >= 30000 and dealer_score > other_max
+
+        if is_renchan:
+            self.next_kyoku_index = self.kyoku_index
+            self.next_honba = self.honba + 1
+        else:
+            self.next_kyoku_index = self.kyoku_index + 1
+            self.next_honba = (self.honba + 1) if is_draw else 0
+
+        if someone_busted or agari_yame or (not is_renchan and self.next_kyoku_index >= max_k):
+            self.match_ended = True
+            # 残りの供託リーチ棒はトップが獲得（雀魂ルール）
+            if self.riichi_sticks > 0:
+                order_top = sorted(
+                    range(4),
+                    key=lambda s: (-self.scores[s], (s - self.initial_dealer_seat) % 4),
+                )
+                self.scores[order_top[0]] += self.riichi_sticks * 1000
+                self.riichi_sticks = 0
+            self._build_and_save_match_summary(finished=True)
+        else:
+            # 途中経過でも最新牌譜を保存しておく
+            self._build_and_save_match_summary(finished=False)
+
+    def _build_rankings(self) -> List[Dict[str, Any]]:
+        return compute_rule_rankings(
+            scores=self.scores,
+            player_names=self.player_names,
+            initial_dealer_seat=self.initial_dealer_seat,
+            rule_profile=self.rule_profile,
+        )
+
+    def get_current_paifu_record(self, finished: Optional[bool] = None) -> Dict[str, Any]:
+        rankings = self._build_rankings()
+        return {
+            "match_id": self.match_id,
+            "created_at": self.match_created_at,
+            "match_mode": self.match_mode,
+            "rule_profile": self.rule_profile,
+            "starting_wind": self.starting_wind_setting,
+            "initial_dealer_seat": self.initial_dealer_seat,
+            "user_starting_wind_idx": (0 - self.initial_dealer_seat) % 4,
+            "player_names": list(self.player_names),
+            "final_scores": list(self.scores),
+            "rankings": rankings,
+            "finished": self.match_ended if finished is None else finished,
+            "rounds": list(self.match_rounds_paifu),
+        }
+
+    def _build_and_save_match_summary(self, finished: bool) -> None:
+        rec = self.get_current_paifu_record(finished=finished)
+        if self.match_rounds_paifu:
+            save_paifu_record(rec)
+        if finished:
+            self.match_summary = build_paifu_review_summary(rec)
+
+    def _finish_round_by_win(
+        self,
+        winner_seat: int,
+        loser_seat: Optional[int],
+        win_tile136: int,
+        win_res: Dict,
+        is_tsumo: bool,
+    ) -> None:
+        self.phase = "round_end"
+        score_deltas = [0, 0, 0, 0]
+        total_pts = win_res["total_points"]
+        honba_pts = self.honba * 300
+        riichi_bonus = self.riichi_sticks * 1000
+
+        if is_tsumo:
+            is_winner_dealer = (winner_seat == self.dealer_seat)
+            for p in range(4):
+                if p == winner_seat:
+                    continue
+                if is_winner_dealer:
+                    pay = win_res["points_main"] + self.honba * 100
+                else:
+                    base_pay = win_res["points_main"] if p == self.dealer_seat else win_res["points_additional"]
+                    pay = base_pay + self.honba * 100
+                score_deltas[p] -= pay
+                score_deltas[winner_seat] += pay
+            score_deltas[winner_seat] += riichi_bonus
+        else:
+            assert loser_seat is not None
+            pay = total_pts + honba_pts
+            score_deltas[loser_seat] -= pay
+            score_deltas[winner_seat] += pay + riichi_bonus
+
+        for p in range(4):
+            self.scores[p] += score_deltas[p]
+
+        self.riichi_sticks = 0
+        win_type_ja = "ツモ和了" if is_tsumo else f"ロン和了（放銃: {self.player_names[loser_seat]}）"
+        self.action_logs.append(
+            f"🎉 {self.player_names[winner_seat]} が {win_type_ja}！ {win_res['han']}翻{win_res['fu']}符 {total_pts}点"
+        )
+
+        current_round_label = self._round_label_from_index(self.kyoku_index)
+        worst_plays = sorted(
+            [r for r in self.user_turn_reviews if not r["is_match"]],
+            key=lambda x: -x["ev_loss"],
+        )[:3]
+
+        if not self._round_recorded:
+            self._round_recorded = True
+            record_match_round(
+                round_label=current_round_label,
+                result_type="tsumo" if is_tsumo else "ron",
+                user_won=(winner_seat == 0),
+                user_dealt_in=(loser_seat == 0),
+                user_riichi=self.is_riichi[0],
+                user_melded=(len(self.melds[0]) > 0),
+                win_points=total_pts if winner_seat == 0 else 0,
+                reviews=self.user_turn_reviews,
+                meld_reviews=self.user_meld_reviews,
+                blind_mode=self.blind_mode,
+            )
+
+        self.round_result = {
+            "type": "tsumo" if is_tsumo else "ron",
+            "round_label": current_round_label,
+            "winner_seat": winner_seat,
+            "winner_name": self.player_names[winner_seat],
+            "loser_seat": loser_seat,
+            "loser_name": self.player_names[loser_seat] if loser_seat is not None else None,
+            "win_tile": tile136_to_dict(win_tile136),
+            "winner_hand": [tile136_to_dict(t) for t in sorted(self.hands[winner_seat])],
+            "han": win_res["han"],
+            "fu": win_res["fu"],
+            "yaku": win_res["yaku"],
+            "total_points": total_pts,
+            "score_deltas": score_deltas,
+            "reviews": self.user_turn_reviews,
+            "worst_plays": worst_plays,
+            "meld_reviews": self.user_meld_reviews,
+            "blind_mode": self.blind_mode,
+        }
+
+        if self.current_round_paifu is not None:
+            self.current_round_paifu["user_reviews"] = list(self.user_turn_reviews)
+            self.current_round_paifu["user_meld_reviews"] = list(self.user_meld_reviews)
+            self.current_round_paifu["result"] = {
+                "type": "tsumo" if is_tsumo else "ron",
+                "winner_seat": winner_seat,
+                "loser_seat": loser_seat,
+                "win_tile136": win_tile136,
+                "winner_hand136": sorted(self.hands[winner_seat]),
+                "winner_is_riichi": self.is_riichi[winner_seat],
+                "han": win_res["han"],
+                "fu": win_res["fu"],
+                "yaku": win_res["yaku"],
+                "total_points": total_pts,
+                "score_deltas": score_deltas,
+                "scores_end": list(self.scores),
+            }
+            self.current_round_paifu["result_public"] = {
+                "type": "tsumo" if is_tsumo else "ron",
+                "winner_name": self.player_names[winner_seat],
+                "loser_name": self.player_names[loser_seat] if loser_seat is not None else None,
+                "han": win_res["han"],
+                "fu": win_res["fu"],
+                "total_points": total_pts,
+                "yaku": win_res["yaku"],
+                "score_deltas": score_deltas,
+            }
+            self.match_rounds_paifu.append(self.current_round_paifu)
+            self.current_round_paifu = None
+
+        self._finalize_round_progression(is_renchan=(winner_seat == self.dealer_seat), is_draw=False)
+
+    def _handle_exhaustive_draw(self) -> None:
+        self.phase = "round_end"
+        tenpai_seats = []
+        for p in range(4):
+            c34 = tiles136_to_counts34(self.hands[p])
+            if calculate_shanten(c34, len(self.melds[p])) == 0:
+                tenpai_seats.append(p)
+
+        score_deltas = [0, 0, 0, 0]
+        if 0 < len(tenpai_seats) < 4:
+            recv = 3000 // len(tenpai_seats)
+            pay = 3000 // (4 - len(tenpai_seats))
+            for p in range(4):
+                score_deltas[p] = recv if p in tenpai_seats else -pay
+                self.scores[p] += score_deltas[p]
+
+        current_round_label = self._round_label_from_index(self.kyoku_index)
+        worst_plays = sorted(
+            [r for r in self.user_turn_reviews if not r["is_match"]],
+            key=lambda x: -x["ev_loss"],
+        )[:3]
+
+        if not self._round_recorded:
+            self._round_recorded = True
+            record_match_round(
+                round_label=current_round_label,
+                result_type="draw",
+                user_won=False,
+                user_dealt_in=False,
+                user_riichi=self.is_riichi[0],
+                user_melded=(len(self.melds[0]) > 0),
+                win_points=0,
+                reviews=self.user_turn_reviews,
+                meld_reviews=self.user_meld_reviews,
+                blind_mode=self.blind_mode,
+            )
+
+        self.action_logs.append(f"🌊 流局（荒牌平局） - 聴牌: {len(tenpai_seats)}名")
+        self.round_result = {
+            "type": "draw",
+            "round_label": current_round_label,
+            "tenpai_seats": tenpai_seats,
+            "score_deltas": score_deltas,
+            "reviews": self.user_turn_reviews,
+            "worst_plays": worst_plays,
+            "meld_reviews": self.user_meld_reviews,
+            "blind_mode": self.blind_mode,
+        }
+
+        if self.current_round_paifu is not None:
+            self.current_round_paifu["user_reviews"] = list(self.user_turn_reviews)
+            self.current_round_paifu["user_meld_reviews"] = list(self.user_meld_reviews)
+            self.current_round_paifu["result"] = {
+                "type": "draw",
+                "tenpai_seats": tenpai_seats,
+                "score_deltas": score_deltas,
+                "scores_end": list(self.scores),
+                "end_hands136": [sorted(h) for h in self.hands],
+            }
+            self.current_round_paifu["result_public"] = {
+                "type": "draw",
+                "tenpai_seats": tenpai_seats,
+                "score_deltas": score_deltas,
+            }
+            self.match_rounds_paifu.append(self.current_round_paifu)
+            self.current_round_paifu = None
+
+        self._finalize_round_progression(is_renchan=(self.dealer_seat in tenpai_seats), is_draw=True)
+
+    def get_public_state(self) -> Dict[str, Any]:
+        can_tsumo = False
+        can_riichi = False
+        riichi_discard_ids: List[int] = []
+        self_kan_options: List[Dict[str, Any]] = []
+
+        coach_analysis = evaluate_hand_with_ai(
+            tiles136=self.hands[0],
+            dora_indicators136=self.dora_indicators,
+            visible34=self._get_visible34(),
+            opponents=self._get_opponents_info(0),
+            round_wind=self.round_wind,
+            seat_wind=self._get_seat_wind(0),
+            turn=self.turn_count,
+            melds_count=len(self.melds[0]),
+            open_melds=self.melds[0],
+            score_situation=self._infer_score_situation(0),
+            rule_profile=self.rule_profile,
+        )
+
+        if self.phase == "wait_user_discard":
+            if self.last_drawn_tile is not None:
+                win_check = self._can_win_on_tile(0, self.last_drawn_tile, is_tsumo=True)
+                can_tsumo = (win_check is not None)
+
+            self_kan_options = self._get_user_self_kan_options()
+
+            if not self.is_riichi[0] and len(self.melds[0]) == 0 and self.scores[0] >= 1000 and len(self.live_wall) >= 4:
+                for c in coach_analysis.get("candidates", []):
+                    if c["shanten_after"] == 0 and c["ukeire_count"] > 0:
+                        riichi_discard_ids.append(c["tile"]["id"])
+                can_riichi = len(riichi_discard_ids) > 0
+
+        round_label = self._round_label_from_index(self.kyoku_index)
+        style_labels = {1: "速攻・副露型", 2: "バランス型", 3: "門前・高打点型"}
+
+        players_state = []
+        for p in range(4):
+            seat_wind_idx = self._get_seat_wind(p)
+            players_state.append({
+                "seat": p,
+                "name": self.player_names[p],
+                "ai_style_label": style_labels.get(p, ""),
+                "score": self.scores[p],
+                "seat_wind": seat_wind_idx,
+                "seat_wind_name": WIND_NAMES[seat_wind_idx],
+                "is_dealer": p == self.dealer_seat,
+                "is_riichi": self.is_riichi[p],
+                "hand_count": len(self.hands[p]),
+                "hand": [tile136_to_dict(t) for t in self.hands[p]] if (p == 0 or self.phase == "round_end") else [],
+                "discards": self.discards[p],
+                "melds": self.melds[p],
+            })
+
+        total_rev = len(self.user_turn_reviews)
+        match_rev = sum(1 for r in self.user_turn_reviews if r["is_match"])
+        ai_match_rate = round((match_rev / total_rev) * 100.0, 1) if total_rev > 0 else 100.0
+
+        return {
+            "match_id": self.match_id,
+            "match_mode": self.match_mode,
+            "match_mode_label": "東風戦" if self.match_mode == "tonpu" else "半荘戦",
+            "rule_profile": self.rule_profile,
+            "rule_meta": RULE_PROFILES[self.rule_profile],
+            "starting_wind": self.starting_wind_setting,
+            "user_starting_wind_name": WIND_NAMES[(0 - self.initial_dealer_seat) % 4],
+            "kyoku_index": self.kyoku_index,
+            "max_kyoku": self._max_kyoku(),
+            "round_label": round_label,
+            "round_wind": self.round_wind,
+            "dealer_seat": self.dealer_seat,
+            "honba": self.honba,
+            "riichi_sticks": self.riichi_sticks,
+            "remaining_tiles": len(self.live_wall),
+            "turn_count": self.turn_count,
+            "dora_indicators": [tile136_to_dict(d) for d in self.dora_indicators],
+            "dora_tiles": [tile34_to_dict(get_dora_tile34(d // 4)) for d in self.dora_indicators],
+            "phase": self.phase,
+            "match_ended": self.match_ended,
+            "match_summary": self.match_summary,
+            "recorded_rounds_count": len(self.match_rounds_paifu),
+            "last_drawn_tile": tile136_to_dict(self.last_drawn_tile) if (self.last_drawn_tile is not None and self.current_turn_seat == 0) else None,
+            "last_discard_seat": self.last_discard_seat,
+            "players": players_state,
+            "user_hand_str": tiles136_to_hand_string(self.hands[0]),
+            "can_tsumo": can_tsumo,
+            "can_riichi": can_riichi,
+            "riichi_discard_ids": riichi_discard_ids,
+            "self_kan_options": self_kan_options,
+            "pending_call": self.pending_call_options,
+            "coach_analysis": coach_analysis,
+            "round_result": self.round_result,
+            "ai_match_rate": ai_match_rate,
+            "blind_mode": self.blind_mode,
+            "action_logs": self.action_logs[-18:],
+            "step_events": self.step_events,
+        }

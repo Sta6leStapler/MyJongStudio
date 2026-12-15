@@ -1,0 +1,288 @@
+/* ==================== 雀神スタジオ Dual-Runtime API Client ==================== */
+/*
+ * - ローカルPC (FastAPI / start_studio.bat): 通常の fetch("/api/...") をそのまま実行
+ * - GitHub Pages / 静的ホスティング: Pyodide Web Worker へ透過的にルーティングし、
+ *   学習データ (localStorage) および牌譜履歴 (IndexedDB) を自動永続化する
+ */
+
+(function () {
+  const PROGRESS_STORAGE_KEY = "janshin_user_progress_v1";
+  const PAIFU_DB_NAME = "janshin_paifu_db_v1";
+  const PAIFU_STORE_NAME = "paifu_files";
+
+  const params = new URLSearchParams(window.location.search);
+  const queryRuntime = params.get("runtime");
+
+  const usePyodide =
+    queryRuntime === "pyodide" ||
+    (queryRuntime !== "server" &&
+      (window.__JANSHIN_RUNTIME__ === "pyodide" ||
+        window.location.hostname.endsWith(".github.io") ||
+        window.location.protocol === "file:"));
+
+  window.JANSHIN_RUNTIME_MODE = usePyodide ? "pyodide" : "server";
+
+  if (!usePyodide) {
+    return;
+  }
+
+  // ---------- IndexedDB ヘルパー（牌譜JSONのブラウザ永続化） ----------
+  function openPaifuDB() {
+    return new Promise((resolve, reject) => {
+      if (!window.indexedDB) {
+        resolve(null);
+        return;
+      }
+      const req = indexedDB.open(PAIFU_DB_NAME, 1);
+      req.onupgradeneeded = (e) => {
+        const db = e.target.result;
+        if (!db.objectStoreNames.contains(PAIFU_STORE_NAME)) {
+          db.createObjectStore(PAIFU_STORE_NAME);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    });
+  }
+
+  async function loadAllPaifuFiles() {
+    const db = await openPaifuDB();
+    if (!db) return {};
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(PAIFU_STORE_NAME, "readonly");
+        const store = tx.objectStore(PAIFU_STORE_NAME);
+        const result = {};
+        const cursorReq = store.openCursor();
+        cursorReq.onsuccess = (e) => {
+          const cursor = e.target.result;
+          if (cursor) {
+            result[cursor.key] = cursor.value;
+            cursor.continue();
+          } else {
+            resolve(result);
+          }
+        };
+        cursorReq.onerror = () => resolve(result);
+      } catch (_) {
+        resolve({});
+      }
+    });
+  }
+
+  async function applyStorageSync(sync) {
+    if (!sync) return;
+
+    if (typeof sync.progress_json === "string") {
+      try {
+        localStorage.setItem(PROGRESS_STORAGE_KEY, sync.progress_json);
+      } catch (e) {
+        console.warn("localStorage への学習データ保存に失敗しました:", e);
+      }
+    }
+
+    const hasUpserts = sync.paifu_upserts && Object.keys(sync.paifu_upserts).length > 0;
+    const hasDeletes = Array.isArray(sync.paifu_deletes) && sync.paifu_deletes.length > 0;
+    if (hasUpserts || hasDeletes) {
+      const db = await openPaifuDB();
+      if (db) {
+        try {
+          const tx = db.transaction(PAIFU_STORE_NAME, "readwrite");
+          const store = tx.objectStore(PAIFU_STORE_NAME);
+          if (hasUpserts) {
+            for (const [fn, raw] of Object.entries(sync.paifu_upserts)) {
+              store.put(raw, fn);
+            }
+          }
+          if (hasDeletes) {
+            for (const fn of sync.paifu_deletes) {
+              store.delete(fn);
+            }
+          }
+        } catch (e) {
+          console.warn("IndexedDB への牌譜保存に失敗しました:", e);
+        }
+      }
+    }
+  }
+
+  // ---------- 起動ローディングオーバーレイ制御 ----------
+  function updateBootOverlay(percent, message, isError = false) {
+    const overlay = document.getElementById("pyodide-boot-overlay");
+    const bar = document.getElementById("pyodide-boot-bar");
+    const text = document.getElementById("pyodide-boot-status");
+    const retryBtn = document.getElementById("pyodide-boot-retry");
+    if (!overlay) return;
+    overlay.classList.remove("hidden");
+    if (bar && typeof percent === "number") {
+      bar.style.width = `${Math.max(5, Math.min(100, percent))}%`;
+    }
+    if (text && message) {
+      text.textContent = message;
+      text.style.color = isError ? "#fda4af" : "#cbd5e1";
+    }
+    if (retryBtn) {
+      retryBtn.classList.toggle("hidden", !isError);
+    }
+  }
+
+  function hideBootOverlay() {
+    const overlay = document.getElementById("pyodide-boot-overlay");
+    if (overlay) {
+      overlay.classList.add("hidden");
+    }
+    const badge = document.querySelector(".badge-local");
+    if (badge) {
+      badge.textContent = "Browser AI (Pyodide WASM)";
+      badge.title = "GitHub Pages / ブラウザ内Pythonエンジンでオフライン計算中";
+    }
+  }
+
+  // ---------- Pyodide Web Worker 管理 ----------
+  let worker = null;
+  let readyPromise = null;
+  let reqSeq = 1;
+  const pendingMap = new Map();
+
+  function getRelativeAssetUrl(filename) {
+    const base = window.location.href.split("#")[0].split("?")[0];
+    const dir = base.endsWith("/") ? base : base.substring(0, base.lastIndexOf("/") + 1);
+    return dir + filename;
+  }
+
+  function startWorker() {
+    if (readyPromise) return readyPromise;
+
+    readyPromise = (async () => {
+      updateBootOverlay(8, "ブラウザ内AIエンジンの準備を開始しています...");
+
+      const savedProgress = localStorage.getItem(PROGRESS_STORAGE_KEY);
+      const savedPaifus = await loadAllPaifuFiles();
+      const paifuFilesJson = Object.keys(savedPaifus).length > 0 ? JSON.stringify(savedPaifus) : null;
+
+      const workerUrl = getRelativeAssetUrl("pyodide_worker.js?v=20261216e");
+      const bundleUrl = getRelativeAssetUrl("py_bundle.zip?v=20261216e");
+
+      await new Promise((resolve, reject) => {
+        worker = new Worker(workerUrl);
+
+        worker.onmessage = (event) => {
+          const msg = event.data || {};
+          if (msg.type === "progress") {
+            updateBootOverlay(msg.percent, msg.message, false);
+          } else if (msg.type === "ready") {
+            hideBootOverlay();
+            resolve();
+          } else if (msg.type === "init_error") {
+            const errMsg = msg.error || "Pyodide の起動に失敗しました。";
+            updateBootOverlay(100, `起動エラー: ${errMsg}`, true);
+            reject(new Error(errMsg));
+          } else if (msg.type === "api_response") {
+            const entry = pendingMap.get(msg.id);
+            if (entry) {
+              pendingMap.delete(msg.id);
+              if (msg.storageSync) {
+                applyStorageSync(msg.storageSync);
+              }
+              const responseObj = new Response(msg.body, {
+                status: msg.status || 200,
+                headers: { "Content-Type": msg.contentType || "application/json; charset=utf-8" },
+              });
+              entry.resolve(responseObj);
+            }
+          }
+        };
+
+        worker.onerror = (err) => {
+          const errMsg = err && err.message ? err.message : "Web Worker の読み込みに失敗しました。";
+          updateBootOverlay(100, `Workerエラー: ${errMsg}`, true);
+          reject(new Error(errMsg));
+        };
+
+        worker.postMessage({
+          type: "init",
+          bundleUrl,
+          progressJson: savedProgress,
+          paifuFilesJson,
+        });
+      });
+    })();
+
+    return readyPromise;
+  }
+
+  // ---------- window.fetch の /api/* 透過インターセプト ----------
+  const nativeFetch = window.fetch.bind(window);
+
+  function extractApiPath(input) {
+    let rawUrl = "";
+    if (typeof input === "string") {
+      rawUrl = input;
+    } else if (input && typeof input.url === "string") {
+      rawUrl = input.url;
+    }
+    if (!rawUrl) return null;
+
+    if (rawUrl.startsWith("/api/")) {
+      return rawUrl;
+    }
+    try {
+      const parsed = new URL(rawUrl, window.location.href);
+      if (parsed.origin === window.location.origin && parsed.pathname.startsWith("/api/")) {
+        return parsed.pathname + parsed.search;
+      }
+    } catch (_) {
+      return null;
+    }
+    return null;
+  }
+
+  window.fetch = async function (input, init = {}) {
+    const apiPath = extractApiPath(input);
+    if (!apiPath) {
+      return nativeFetch(input, init);
+    }
+
+    await startWorker();
+
+    const method = (init && init.method) || (input && input.method) || "GET";
+    let bodyText = null;
+    if (init && init.body != null) {
+      if (typeof init.body === "string") {
+        bodyText = init.body;
+      } else if (init.body instanceof Blob) {
+        bodyText = await init.body.text();
+      } else {
+        bodyText = String(init.body);
+      }
+    }
+
+    return new Promise((resolve, reject) => {
+      const id = reqSeq++;
+      pendingMap.set(id, { resolve, reject });
+      worker.postMessage({
+        type: "api_request",
+        id,
+        method: method.toUpperCase(),
+        url: apiPath,
+        bodyText,
+      });
+    });
+  };
+
+  // DOM準備後に即座に起動開始＆リトライボタン連携
+  window.addEventListener("DOMContentLoaded", () => {
+    const retryBtn = document.getElementById("pyodide-boot-retry");
+    if (retryBtn) {
+      retryBtn.addEventListener("click", () => {
+        if (worker) {
+          worker.terminate();
+          worker = null;
+        }
+        readyPromise = null;
+        startWorker().catch(() => {});
+      });
+    }
+    startWorker().catch(() => {});
+  });
+})();

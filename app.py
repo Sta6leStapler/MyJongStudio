@@ -1,0 +1,524 @@
+import os
+from collections import OrderedDict
+from typing import List, Optional, Dict, Any
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse, Response
+from pydantic import BaseModel
+import json
+
+from backend.tiles import parse_hand_string_to_136, code_to_tile34
+from backend.ai_brain import evaluate_hand_with_ai, classify_decision_mistake
+from backend.drill_manager import (
+    generate_efficiency_hand,
+    generate_nanikiru_problem,
+    build_problem_payload,
+    CURATED_NANIKIRU_PROBLEMS,
+)
+from backend.game_manager import LocalMatchGame
+from backend.paifu import (
+    export_paifu_to_tenhou_json,
+    export_paifu_to_mjai_jsonl,
+    build_paifu_review_summary,
+    list_saved_paifus,
+    load_saved_paifu,
+    save_paifu_record,
+)
+from backend.diagnostics import (
+    create_diagnostic_session,
+    grade_diagnostic_session,
+)
+from backend.storage import (
+    get_user_dashboard,
+    record_drill_result,
+    record_diagnostic_run,
+    remove_mistake,
+    add_bookmark,
+    export_user_progress,
+    import_user_progress,
+)
+from backend.riichi_reading import (
+    RiichiReadingProblem,
+    generate_riichi_reading_problem,
+    evaluate_user_selection,
+)
+
+app = FastAPI(title="雀神スタジオ - Local Mahjong AI & Training Suite")
+
+
+@app.middleware("http")
+async def disable_static_cache(request: Request, call_next):
+    response = await call_next(request)
+    p = request.url.path
+    if p == "/" or p.startswith("/static/") or p.endswith((".html", ".css", ".js", ".webmanifest")):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+    return response
+
+# シングルトン対局セッション
+game_session = LocalMatchGame()
+
+# リーチ待ち読みトレーニングの問題キャッシュ（直近100問）
+RIICHI_READING_CACHE: "OrderedDict[str, RiichiReadingProblem]" = OrderedDict()
+RIICHI_READING_CACHE_LIMIT = 100
+
+
+class CustomHandRequest(BaseModel):
+    hand_str: str
+    dora_str: Optional[str] = "1m"
+    round_wind: int = 0
+    seat_wind: int = 0
+    turn: int = 6
+    rule_profile: str = "last_avoid"
+    opponents: Optional[List[Dict[str, Any]]] = None
+    title: Optional[str] = None
+    category: Optional[str] = None
+    hint: Optional[str] = None
+
+
+class DrillRecordRequest(BaseModel):
+    mode: str
+    is_optimal: bool
+    problem_data: Dict[str, Any]
+    chosen_code: str
+    best_code: str
+    skill_axis: Optional[str] = None
+    mistake_tag: Optional[str] = None
+    severity: Optional[str] = None
+    ev_loss: float = 0.0
+    score: Optional[float] = None
+    rule_profile: str = "last_avoid"
+
+
+class DiagnosticStartRequest(BaseModel):
+    mode: str = "quick"  # "quick" | "full" | "weakness" | "betaori"
+    focus_axis: Optional[str] = None
+    rule_profile: str = "last_avoid"
+
+
+class DiagnosticSubmitRequest(BaseModel):
+    mode: str = "quick"
+    answers: List[Dict[str, Any]]
+    elapsed_seconds: int = 0
+    rule_profile: str = "last_avoid"
+
+
+class BlindModeRequest(BaseModel):
+    enabled: bool
+
+
+class RuleProfileRequest(BaseModel):
+    rule_profile: str  # "last_avoid" | "top_prize"
+
+
+class GameDiscardRequest(BaseModel):
+    tile_id: int
+    declare_riichi: bool = False
+
+
+class GameCallRequest(BaseModel):
+    action: str  # "ron", "pon", "chi", "kan", "skip"
+    meld_tile_ids: Optional[List[int]] = None
+
+
+class GameSelfKanRequest(BaseModel):
+    tile34: int
+
+
+class BookmarkRequest(BaseModel):
+    title: str
+    hand_str: str
+    dora_str: str = "1m"
+    turn: int = 6
+    note: str = ""
+
+
+class RiichiReadingSubmitRequest(BaseModel):
+    problem_id: str
+    selected_tiles34: List[int]
+    elapsed_seconds: float = 0.0
+
+
+
+@app.get("/api/efficiency/new")
+def api_new_efficiency(category: str = "1shanten", rule_profile: str = "last_avoid"):
+    return generate_efficiency_hand(category=category, rule_profile=rule_profile)
+
+
+@app.post("/api/efficiency/analyze")
+def api_analyze_custom_hand(req: CustomHandRequest):
+    tiles136 = parse_hand_string_to_136(req.hand_str)
+    if len(tiles136) not in (13, 14):
+        raise HTTPException(
+            status_code=400,
+            detail=f"手牌は13枚または14枚で入力してください（現在の枚数: {len(tiles136)}枚）",
+        )
+    # 13枚の場合はランダムまたは仮ツモではなく14枚にするため案内、あるいはそのまま14枚解析
+    if len(tiles136) == 13:
+        used = set(tiles136)
+        extra = next(i for i in range(136) if i not in used)
+        tiles136.append(extra)
+
+    dora136 = parse_hand_string_to_136(req.dora_str or "1m")[:1]
+    if not dora136:
+        dora136 = [0]
+
+    return build_problem_payload(
+        tiles136=tiles136,
+        dora_indicators136=dora136,
+        title=req.title or "カスタム手牌・牌効率＆AI解析",
+        category=req.category or "カスタム解析",
+        round_wind=req.round_wind,
+        seat_wind=req.seat_wind,
+        turn=req.turn,
+        opponents=req.opponents,
+        hint=req.hint or "",
+        rule_profile=req.rule_profile,
+    )
+
+
+@app.get("/api/nanikiru/new")
+def api_new_nanikiru(
+    source: str = "mixed",
+    index: Optional[int] = None,
+    topic: Optional[str] = None,
+    rule_profile: str = "last_avoid",
+):
+    return generate_nanikiru_problem(
+        source=source,
+        index=index,
+        topic=topic,
+        rule_profile=rule_profile,
+    )
+
+
+
+@app.get("/api/nanikiru/list")
+def api_list_curated_nanikiru():
+    return [
+        {
+            "index": idx,
+            "title": p["title"],
+            "category": p["category"],
+            "hand_str": p.get("full_hand_str") or p["hand_str"],
+        }
+        for idx, p in enumerate(CURATED_NANIKIRU_PROBLEMS)
+    ]
+
+
+@app.post("/api/drill/record")
+def api_record_drill(req: DrillRecordRequest):
+    skill_axis = req.skill_axis
+    mistake_tag = req.mistake_tag
+    severity = req.severity
+    ev_loss = req.ev_loss
+    score = req.score
+
+    # 原因タグ・EVロスが未指定でも手牌コードから自動高精度分類
+    if (skill_axis is None or mistake_tag is None) and req.problem_data.get("hand_str") and req.chosen_code:
+        try:
+            tiles136 = parse_hand_string_to_136(req.problem_data["hand_str"])
+            if len(tiles136) == 14:
+                dora136 = parse_hand_string_to_136(req.problem_data.get("dora_str", "1m"))[:1] or [0]
+                opponents = req.problem_data.get("opponents") or []
+                has_threat = any(opp.get("is_riichi", False) or len(opp.get("melds", [])) >= 2 for opp in opponents)
+                ai_eval = evaluate_hand_with_ai(
+                    tiles136=tiles136,
+                    dora_indicators136=dora136,
+                    opponents=opponents,
+                    turn=int(req.problem_data.get("turn", 6)),
+                    rule_profile=req.rule_profile,
+                )
+                c_t34, c_aka = code_to_tile34(req.chosen_code)
+                diag = classify_decision_mistake(
+                    ai_eval=ai_eval,
+                    chosen_tile34=c_t34,
+                    chosen_aka=c_aka,
+                    has_threat=has_threat,
+                    context_axis="efficiency" if req.mode == "efficiency" else None,
+                )
+                skill_axis = skill_axis or diag["skill_axis"]
+                mistake_tag = mistake_tag or diag["mistake_tag"]
+                severity = severity or diag["severity"]
+                ev_loss = ev_loss if ev_loss > 0 else diag["ev_loss"]
+                score = score if score is not None else diag["score"]
+        except Exception:
+            pass
+
+    stats = record_drill_result(
+        mode=req.mode,
+        is_optimal=req.is_optimal,
+        problem_data=req.problem_data,
+        chosen_code=req.chosen_code,
+        best_code=req.best_code,
+        skill_axis=skill_axis,
+        mistake_tag=mistake_tag,
+        severity=severity,
+        ev_loss=ev_loss,
+        score=score,
+    )
+    return {"status": "ok", "stats": stats}
+
+
+# --- 統合・弱点診断＆実力テストAPI ---
+
+@app.post("/api/diagnostic/start")
+def api_diagnostic_start(req: DiagnosticStartRequest):
+    return create_diagnostic_session(
+        mode=req.mode,
+        focus_axis=req.focus_axis,
+        rule_profile=req.rule_profile,
+    )
+
+
+@app.post("/api/diagnostic/submit")
+def api_diagnostic_submit(req: DiagnosticSubmitRequest):
+    report = grade_diagnostic_session(
+        mode=req.mode,
+        answers=req.answers,
+        elapsed_seconds=req.elapsed_seconds,
+        rule_profile=req.rule_profile,
+    )
+    run_summary = record_diagnostic_run(report)
+    dashboard = get_user_dashboard()
+    return {
+        "status": "ok",
+        "report": report,
+        "run_summary": run_summary,
+        "integrated_profile": dashboard.get("integrated_profile"),
+    }
+
+
+@app.get("/api/diagnostic/summary")
+def api_diagnostic_summary():
+    dashboard = get_user_dashboard()
+    return dashboard.get("integrated_profile", {})
+
+
+@app.get("/api/dashboard")
+def api_get_dashboard():
+    return get_user_dashboard()
+
+
+@app.delete("/api/mistakes/{mistake_id}")
+def api_delete_mistake(mistake_id: str):
+    mistakes = remove_mistake(mistake_id)
+    return {"status": "ok", "mistakes": mistakes}
+
+
+@app.post("/api/bookmarks")
+def api_add_bookmark(req: BookmarkRequest):
+    bookmarks = add_bookmark(req.model_dump())
+    return {"status": "ok", "bookmarks": bookmarks}
+
+
+@app.get("/api/progress/export")
+def api_export_progress():
+    data = export_user_progress()
+    content = json.dumps(data, ensure_ascii=False, indent=2)
+    return Response(
+        content=content,
+        media_type="application/json; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="janshin_user_progress.json"'},
+    )
+
+
+@app.post("/api/progress/import")
+async def api_import_progress(request: Request):
+    try:
+        payload = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="JSONファイルの読み込みに失敗しました。")
+    try:
+        dashboard = import_user_progress(payload)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"status": "ok", "dashboard": dashboard}
+
+
+# --- ローカルAI対局API ---
+
+@app.get("/api/game/state")
+def api_game_state():
+    return game_session.get_public_state()
+
+
+@app.post("/api/game/new_round")
+def api_game_new_round(
+    reset_match: bool = False,
+    match_mode: Optional[str] = None,
+    starting_wind: Optional[str] = None,
+    rule_profile: Optional[str] = None,
+):
+    return game_session.start_new_round(
+        reset_match=reset_match,
+        match_mode=match_mode,
+        starting_wind=starting_wind,
+        rule_profile=rule_profile,
+    )
+
+
+@app.post("/api/game/rule_profile")
+def api_game_rule_profile(req: RuleProfileRequest):
+    return game_session.set_rule_profile(rule_profile=req.rule_profile)
+
+
+def _resolve_paifu_record(match_id: Optional[str] = None) -> Dict[str, Any]:
+    if not match_id or match_id == "current" or match_id == game_session.match_id:
+        rec = game_session.get_current_paifu_record()
+        if rec.get("rounds"):
+            return rec
+        if not match_id or match_id == "current":
+            # 現在の対局に完了局がない場合は最新保存済みがあれば返す、なければ空レコード
+            return rec
+    loaded = load_saved_paifu(match_id)
+    if loaded is None:
+        raise HTTPException(status_code=404, detail="指定された牌譜データが見つかりません。")
+    return loaded
+
+
+@app.get("/api/game/paifu/list")
+def api_game_paifu_list():
+    saved = list_saved_paifus()
+    return {
+        "current_match_id": game_session.match_id,
+        "current_recorded_rounds": len(game_session.match_rounds_paifu),
+        "saved_paifus": saved,
+    }
+
+
+@app.get("/api/game/paifu/review")
+def api_game_paifu_review(
+    match_id: Optional[str] = None,
+    rule_profile: Optional[str] = None,
+):
+    rec = _resolve_paifu_record(match_id)
+    return build_paifu_review_summary(
+        rec,
+        rule_profile=rule_profile,
+        reanalyze=True,
+        compare_other=True,
+    )
+
+
+@app.get("/api/game/paifu/export")
+def api_game_paifu_export(
+    format: str = "tenhou",
+    match_id: Optional[str] = None,
+    download: bool = True,
+):
+    rec = _resolve_paifu_record(match_id)
+    if not rec.get("rounds"):
+        raise HTTPException(status_code=400, detail="出力可能な完了局がまだありません。1局以上終了してから出力してください。")
+
+    mid = rec.get("match_id", "janshin_match")
+    if format == "tenhou":
+        payload = export_paifu_to_tenhou_json(rec)
+        content = json.dumps(payload, ensure_ascii=False, indent=2)
+        filename = f"{mid}_tenhou6.json"
+        media_type = "application/json; charset=utf-8"
+    elif format == "mjai":
+        content = export_paifu_to_mjai_jsonl(rec)
+        filename = f"{mid}.mjai.json"
+        media_type = "application/x-ndjson; charset=utf-8"
+    elif format == "janshin":
+        content = json.dumps(rec, ensure_ascii=False, indent=2)
+        filename = f"{mid}_janshin_review.json"
+        media_type = "application/json; charset=utf-8"
+    else:
+        raise HTTPException(status_code=400, detail="format は tenhou / mjai / janshin のいずれかを指定してください。")
+
+    headers = {}
+    if download:
+        headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+    return Response(content=content, media_type=media_type, headers=headers)
+
+
+@app.post("/api/game/paifu/import")
+async def api_game_paifu_import(request: Request):
+    try:
+        data = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="JSONファイルの読み込みに失敗しました。")
+    if not isinstance(data, dict) or "rounds" not in data:
+        raise HTTPException(status_code=400, detail="雀神スタジオ検討用JSON（roundsフィールドを含む形式）を指定してください。")
+    mid = save_paifu_record(data)
+    return {
+        "status": "ok",
+        "match_id": mid,
+        "review": build_paifu_review_summary(data),
+    }
+
+
+@app.post("/api/game/discard")
+def api_game_discard(req: GameDiscardRequest):
+    return game_session.user_discard(tile_id=req.tile_id, declare_riichi=req.declare_riichi)
+
+
+@app.post("/api/game/tsumo")
+def api_game_tsumo():
+    return game_session.user_tsumo()
+
+
+@app.post("/api/game/call")
+def api_game_call(req: GameCallRequest):
+    return game_session.user_call_action(action=req.action, meld_tile_ids=req.meld_tile_ids)
+
+
+@app.post("/api/game/self_kan")
+def api_game_self_kan(req: GameSelfKanRequest):
+    return game_session.user_self_kan(tile34=req.tile34)
+
+
+@app.post("/api/game/blind_mode")
+def api_game_blind_mode(req: BlindModeRequest):
+    return game_session.set_blind_mode(enabled=req.enabled)
+
+
+# --- リーチ待ち読み・当たり牌絞り込みトレーニングAPI ---
+
+@app.get("/api/riichi-reading/new")
+def api_riichi_reading_new(
+    difficulty: str = "standard",
+    wait_type: str = "mixed",
+):
+    if difficulty not in ("standard", "advanced"):
+        raise HTTPException(status_code=400, detail="difficulty は 'standard' または 'advanced' を指定してください")
+    if wait_type not in ("mixed", "ryanmen", "gukei", "kanchan", "penchan", "shanpon"):
+        raise HTTPException(status_code=400, detail="不正な wait_type です")
+
+    problem = generate_riichi_reading_problem(difficulty=difficulty, wait_type=wait_type)
+    RIICHI_READING_CACHE[problem.problem_id] = problem
+    while len(RIICHI_READING_CACHE) > RIICHI_READING_CACHE_LIMIT:
+        RIICHI_READING_CACHE.popitem(last=False)
+
+    return problem.to_public_dict()
+
+
+@app.post("/api/riichi-reading/submit")
+def api_riichi_reading_submit(req: RiichiReadingSubmitRequest):
+    problem = RIICHI_READING_CACHE.get(req.problem_id)
+    if problem is None:
+        raise HTTPException(
+            status_code=404,
+            detail="問題データが見つかりません。新しい問題を出題してください。",
+        )
+
+    evaluation = evaluate_user_selection(
+        problem=problem,
+        selected_tiles34=req.selected_tiles34,
+        elapsed_seconds=req.elapsed_seconds,
+    )
+    return {
+        "status": "ok",
+        "evaluation": evaluation.to_dict(),
+        "solution": problem.to_solution_dict(),
+    }
+
+
+
+FRONTEND_DIR = os.path.join(os.path.dirname(__file__), "frontend")
+if os.path.exists(FRONTEND_DIR):
+    app.mount("/static", StaticFiles(directory=FRONTEND_DIR), name="static")
+    app.mount("/", StaticFiles(directory=FRONTEND_DIR, html=True), name="frontend")
+

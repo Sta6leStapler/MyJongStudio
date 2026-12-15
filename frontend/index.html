@@ -1,0 +1,991 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" id="app-viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0d1b17" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="雀神スタジオ" />
+  <title>雀神スタジオ (Janshin Studio) - 麻雀AI＆上達トレーニングスイート</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="apple-touch-icon" href="./icon.svg" />
+  <link rel="stylesheet" href="./styles.css?v=20261216e" />
+</head>
+<body>
+  <!-- Pyodide (ブラウザ内Python) 起動ローディングオーバーレイ（GitHub Pages版のみ表示） -->
+  <div id="pyodide-boot-overlay" class="pyodide-boot-overlay hidden" role="status" aria-live="polite">
+    <div class="pyodide-boot-card">
+      <div class="pyodide-boot-icon">🀄</div>
+      <h2>雀神スタジオ AIエンジンを起動中...</h2>
+      <p id="pyodide-boot-status" class="pyodide-boot-status">ブラウザ内Python（Pyodide）を読み込んでいます...</p>
+      <div class="pyodide-progress-track">
+        <div id="pyodide-boot-bar" class="pyodide-progress-bar" style="width: 8%;"></div>
+      </div>
+      <p class="pyodide-boot-note">初回のみ数秒かかります（2回目以降はキャッシュにより高速起動します）</p>
+      <button type="button" id="pyodide-boot-retry" class="btn btn-primary hidden" style="margin-top:12px;">🔄 再読み込みしてリトライ</button>
+    </div>
+  </div>
+
+  <header class="app-header">
+    <div class="brand">
+      <span class="brand-icon">🀄</span>
+      <div>
+        <h1>雀神スタジオ <span class="badge-local">Local AI Engine (Aegis-MJ)</span></h1>
+        <p class="subtitle">雀魂ルール準拠 ・ ローカルAI対局＆リアルタイム検討 ・ 実戦何切る ・ 牌効率解析</p>
+      </div>
+    </div>
+
+    <div class="header-controls-cluster">
+      <div class="header-rule-switcher" id="global-rule-switcher" title="AI対局・牌譜検討・何切る・牌効率解析・弱点診断すべての評価基準を切り替えます">
+        <span class="rule-switch-label">⚖️ ルール:</span>
+        <div class="rule-segmented">
+          <button type="button" class="rule-seg-btn active" data-rule="last_avoid">🛡️ ラス回避 <small>(天鳳・雀魂)</small></button>
+          <button type="button" class="rule-seg-btn" data-rule="top_prize">🏆 トップ取り <small>(Mリーグ)</small></button>
+        </div>
+      </div>
+
+      <div class="header-ui-switcher" id="global-ui-switcher" title="スマホ向けUIとPC向けUIを切り替えます">
+        <span class="rule-switch-label">📱 表示:</span>
+        <div class="ui-segmented">
+          <button type="button" class="ui-seg-btn active" data-ui="auto">自動</button>
+          <button type="button" class="ui-seg-btn" data-ui="mobile">📱 スマホ</button>
+          <button type="button" class="ui-seg-btn" data-ui="desktop">💻 PC</button>
+        </div>
+      </div>
+    </div>
+
+    <nav class="main-nav" aria-label="メインメニュー">
+      <button class="nav-btn active nav-btn-diag" data-tab="diagnostic"><span class="nav-full">🩺 弱点診断＆実力テスト</span><span class="nav-short"><span class="nav-ico">🩺</span><span>診断</span></span></button>
+      <button class="nav-btn" data-tab="match"><span class="nav-full">⚔️ AI対局＆実力計測</span><span class="nav-short"><span class="nav-ico">⚔️</span><span>対局</span></span></button>
+      <button class="nav-btn" data-tab="nanikiru"><span class="nav-full">🧠 実戦「何切る」ドリル</span><span class="nav-short"><span class="nav-ico">🧠</span><span>何切る</span></span></button>
+      <button class="nav-btn" data-tab="riichi-reading"><span class="nav-full">🎯 リーチ待ち読み</span><span class="nav-short"><span class="nav-ico">🎯</span><span>待ち読み</span></span></button>
+      <button class="nav-btn" data-tab="efficiency"><span class="nav-full">📐 牌効率トレーナー＆計算機</span><span class="nav-short"><span class="nav-ico">📐</span><span>牌効率</span></span></button>
+      <button class="nav-btn" data-tab="dashboard"><span class="nav-full">📊 統合カルテ・苦手復習 (<span id="nav-mistake-count">0</span>)</span><span class="nav-short"><span class="nav-ico">📊</span><span>カルテ<b id="nav-mistake-count-mobile"></b></span></span></button>
+    </nav>
+  </header>
+
+  <main class="app-main">
+    <!-- ==================== 0. 統合・弱点診断＆実力テストタブ ==================== -->
+    <section id="tab-diagnostic" class="tab-panel active">
+      <!-- A. ランチャー＆現在レベル概要 -->
+      <div id="diag-launcher-view">
+        <div class="panel-card diag-hero-card">
+          <div class="diag-hero-header">
+            <div>
+              <h2>🩺 麻雀・高精度 弱点診断スイート</h2>
+              <p class="subtitle">
+                「牌効率・打点構想・押し引き・オリ手順・立直/状況判断」の5軸を連続EVロス評価で精密採点。
+                今のレベル感と<strong>「どの粗から直すべきか」</strong>を最短3分で特定します。
+              </p>
+            </div>
+            <label class="toggle-switch" title="ONにすると1問ごとに簡易解説を確認しながら進められます">
+              <input type="checkbox" id="toggle-diag-instant-fb" />
+              <span class="slider"></span>
+              <span class="toggle-label">💡 1問ごとに即解説を表示</span>
+            </label>
+          </div>
+
+          <div class="diag-courses-grid">
+            <div class="diag-course-card featured">
+              <div class="course-badge">おすすめ・最短高精度</div>
+              <h3>⚡ クイック弱点診断（15問）</h3>
+              <p class="course-meta">所要目安：約3〜4分 ｜ 5軸 × 各3問（連続ベタオリ・立直判断込み）</p>
+              <p class="course-desc">
+                単なる○×ではなくAI期待値ロス（EVロス）で連続採点するため、15問でも高精度にレベル感と最優先の改善ポイントを割り出します。
+              </p>
+              <button class="btn btn-primary btn-lg" onclick="startDiagnostic('quick')">⚡ クイック弱点診断を開始</button>
+            </div>
+
+            <div class="diag-course-card">
+              <div class="course-badge secondary">本格アセスメント</div>
+              <h3>🏆 精密フル実力診断（25問）</h3>
+              <p class="course-meta">所要目安：約6分 ｜ 5軸 × 各5問（全領域網羅）</p>
+              <p class="course-desc">
+                5軸すべてを多角的に深掘り検証。「押しすぎ vs オリすぎ」や点棒状況別の判断ブレまで誤差少なく特定します。
+              </p>
+              <button class="btn btn-secondary btn-lg" onclick="startDiagnostic('full')">🏆 精密フル診断を開始</button>
+            </div>
+
+            <div class="diag-course-card">
+              <div class="course-badge defense">守備・オリ特化</div>
+              <h3>🛡️ ベタオリ連続手順特訓（5問）</h3>
+              <p class="course-meta">所要目安：約2〜3分 ｜ 3巡連続ベタオリ＋高度安牌選択</p>
+              <p class="course-desc">
+                他家リーチ後に現物→中スジ→カベ（ノーチャンス）→端スジと、3巡連続で放銃ゼロの安全牌を選び抜く実戦守備テスト。
+              </p>
+              <button class="btn btn-outline btn-lg" onclick="startDiagnostic('betaori')">🛡️ ベタオリ特訓を開始</button>
+            </div>
+          </div>
+
+          <div class="axis-quick-pack-bar">
+            <span class="topic-label">🎯 弱点ピンポイント集中特訓（各5問）:</span>
+            <button class="btn btn-outline btn-topic" onclick="startDiagnostic('weakness', 'efficiency')">📐 牌効率・手組み</button>
+            <button class="btn btn-outline btn-topic" onclick="startDiagnostic('weakness', 'value')">💎 打点構想</button>
+            <button class="btn btn-outline btn-topic" onclick="startDiagnostic('weakness', 'push_fold')">⚔️ 押し引き判断</button>
+            <button class="btn btn-outline btn-topic" onclick="startDiagnostic('weakness', 'defense')">🛡️ オリ・安牌選択</button>
+            <button class="btn btn-outline btn-topic" onclick="startDiagnostic('weakness', 'decision')">⚡ 立直・状況判断</button>
+          </div>
+        </div>
+
+        <!-- 現在の統合プロファイル・プレビュー（データがある場合） -->
+        <div id="diag-current-profile-box" class="panel-card">
+          <div class="panel-header">
+            <h3>📊 現在の統合レベル＆改善優先度プレビュー（診断・ドリル・AI対局の総合データ）</h3>
+            <button class="btn btn-outline" onclick="switchTab('dashboard')">詳細カルテを見る ➔</button>
+          </div>
+          <div id="diag-launcher-summary-content" class="diag-report-grid"></div>
+        </div>
+      </div>
+
+      <!-- B. 診断テスト実行画面 -->
+      <div id="diag-runner-view" class="hidden">
+        <div class="panel-card">
+          <div class="diag-runner-top">
+            <div class="diag-progress-info">
+              <span class="category-tag" id="diag-run-axis-badge">📐 牌効率</span>
+              <strong id="diag-run-counter">問 1 / 15</strong>
+              <span class="diag-timer" id="diag-run-timer">⏱️ 00:00</span>
+            </div>
+            <div style="display:flex; gap:8px; align-items:center;">
+              <span id="diag-run-mode-title" style="font-size:0.82rem; color:#94a3b8;"></span>
+              <button class="btn btn-outline" id="btn-diag-abort">✕ 中断して戻る</button>
+            </div>
+          </div>
+          <div class="diag-progress-track">
+            <div class="diag-progress-fill" id="diag-progress-fill" style="width:0%"></div>
+          </div>
+
+          <div class="diag-situation-banner" id="diag-situation-banner"></div>
+          <h2 id="diag-q-title" class="drill-title">問題を読み込み中...</h2>
+
+          <div class="situation-bar">
+            <div class="sit-item">場風・自風: <strong id="diag-winds">東場 南家</strong></div>
+            <div class="sit-item">巡目: <strong id="diag-turn">6巡目</strong></div>
+            <div class="sit-item dora-inline">
+              <span>ドラ表示:</span>
+              <span id="diag-dora-ind" class="mini-tiles-row"></span>
+              <span>(ドラ: <strong id="diag-dora-name">-</strong>)</span>
+            </div>
+            <div class="sit-item">現在: <strong id="diag-shanten-text">-</strong></div>
+          </div>
+
+          <!-- 3巡連続ベタオリ進行バー（betaori_seq時のみ表示） -->
+          <div id="diag-betaori-bar" class="betaori-step-bar hidden"></div>
+
+          <!-- 他家リーチ・副露表示 -->
+          <div id="diag-opponents-box" class="nk-opponents-box hidden"></div>
+
+          <!-- 問いかけ＆手牌 -->
+          <div class="question-prompt" id="diag-question-prompt">👇 最も良いと思う打牌をクリックしてください</div>
+          <div class="hand-tiles-container large-hand" id="diag-hand-container"></div>
+
+          <!-- 立直 or ダマ 選択パネル（riichi_choice時、打牌選択後に表示） -->
+          <div id="diag-riichi-choice-box" class="diag-riichi-choice-box hidden">
+            <div id="diag-riichi-selected-msg" style="margin-bottom:10px; font-weight:700; color:#fde047;"></div>
+            <div style="display:flex; gap:12px; justify-content:center; flex-wrap:wrap;">
+              <button class="btn btn-danger btn-lg" id="btn-diag-choose-riichi">⚡ リーチ宣言して切る</button>
+              <button class="btn btn-primary btn-lg" id="btn-diag-choose-dama">🤫 ダマテン（ヤミテン）で切る</button>
+              <button class="btn btn-outline" id="btn-diag-cancel-riichi">↩ 切る牌を選び直す</button>
+            </div>
+          </div>
+
+          <!-- 即フィードバックパネル（トグルON時のみ） -->
+          <div id="diag-instant-fb-box" class="diag-instant-fb-box hidden"></div>
+        </div>
+      </div>
+
+      <!-- C. 高精度・診断結果レポート画面 -->
+      <div id="diag-report-view" class="hidden">
+        <div class="panel-card diag-result-hero" id="diag-report-hero"></div>
+
+        <div class="diag-report-grid">
+          <div class="panel-card">
+            <h3>🕸️ 5軸スキルバランス（レーダーチャート）</h3>
+            <div id="diag-report-radar" class="radar-wrap"></div>
+            <div id="diag-report-axis-bars" class="axis-bars-list"></div>
+          </div>
+
+          <div class="panel-card">
+            <h3>🎯 どこから改善すべきか（損失インパクト優先度）</h3>
+            <p class="subtitle" style="margin-bottom:10px;">単なるミス回数ではなく、期待値ロス（EVロス）が大きい「粗」から優先順位を算出しています。</p>
+            <div id="diag-report-prescriptions" class="prescriptions-list"></div>
+          </div>
+        </div>
+
+        <div class="panel-card">
+          <h3>🔥 今回のワースト悪手ハイライト（最大の粗トップ3）</h3>
+          <div id="diag-report-worst" class="worst-plays-grid"></div>
+        </div>
+
+        <div class="panel-card">
+          <div class="panel-header">
+            <h3>📋 全問詳細レビュー</h3>
+            <div style="display:flex; gap:8px;">
+              <button class="btn btn-outline btn-topic active-topic" id="btn-diag-filter-all">すべて表示</button>
+              <button class="btn btn-outline btn-topic" id="btn-diag-filter-miss">ミスのみ表示</button>
+              <button class="btn btn-secondary" onclick="showDiagnosticLauncher()">↩ 診断メニューへ戻る</button>
+            </div>
+          </div>
+          <div id="diag-report-reviews" class="review-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 1. AI対局＆リアルタイム検討タブ ==================== -->
+    <section id="tab-match" class="tab-panel">
+      <div class="match-layout">
+        <!-- 左：麻雀卓 -->
+        <div class="table-container">
+          <div class="table-toolbar">
+            <div class="toolbar-left" style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <label style="font-size:0.8rem; color:#cbd5e1; display:inline-flex; align-items:center; gap:4px;">
+                形式:
+                <select id="select-match-mode" class="select-input" style="padding:4px 8px;">
+                  <option value="tonpu" selected>東風戦 (東1〜東4)</option>
+                  <option value="hanchan">半荘戦 (東1〜南4)</option>
+                </select>
+              </label>
+              <label style="font-size:0.8rem; color:#cbd5e1; display:inline-flex; align-items:center; gap:4px;">
+                開始席:
+                <select id="select-starting-wind" class="select-input" style="padding:4px 8px;">
+                  <option value="random" selected>🎲 ランダム</option>
+                  <option value="east">東家スタート</option>
+                  <option value="south">南家スタート</option>
+                  <option value="west">西家スタート</option>
+                  <option value="north">北家スタート</option>
+                </select>
+              </label>
+              <button id="btn-reset-match" class="btn btn-primary">🆕 新規対局を開始</button>
+              <button id="btn-new-round" class="btn btn-secondary">🔄 次の局へ</button>
+              <button id="btn-open-paifu-modal" class="btn btn-outline">📼 牌譜検討・AI出力</button>
+              <button id="btn-bookmark-match" class="btn btn-outline">⭐ 現局面をブックマーク</button>
+            </div>
+            <div class="toolbar-right" style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
+              <label style="font-size:0.82rem; color:#cbd5e1; display:flex; align-items:center; gap:6px;">
+                ⏱️ AI打牌速度:
+                <select id="select-ai-speed" class="select-input" style="padding:4px 8px;">
+                  <option value="700">じっくり (0.7秒)</option>
+                  <option value="480" selected>実戦標準 (0.5秒)</option>
+                  <option value="240">サクサク (0.25秒)</option>
+                </select>
+              </label>
+              <label class="toggle-switch" title="対局中のAIヒント・一致率を完全に隠して素の実力を計測します">
+                <input type="checkbox" id="toggle-blind-mode" />
+                <span class="slider"></span>
+                <span class="toggle-label" style="color:#fbbf24;">🎯 ブラインド実力計測</span>
+              </label>
+              <label class="toggle-switch">
+                <input type="checkbox" id="toggle-ai-coach" checked />
+                <span class="slider"></span>
+                <span class="toggle-label">🤖 AIリアルタイムコーチ表示</span>
+              </label>
+            </div>
+          </div>
+
+          <!-- 4人麻雀ボード（実戦卓レイアウト） -->
+          <div class="mahjong-board" id="mahjong-board-root">
+            <!-- リーチ宣言・鳴き発生時の大型カットイン通知オーバーレイ -->
+            <div id="board-event-callout" class="board-event-callout hidden"></div>
+            <!-- 1. 対家 (seat 2 / 上側: 180度回転の手牌＆副露) -->
+            <div class="seat-edge seat-top" id="seat-2">
+              <div class="player-header">
+                <span class="wind-badge" id="p2-wind">西</span>
+                <span class="player-name" id="p2-name">AI 雀神・凛 (対家)</span>
+                <span class="player-score" id="p2-score">25,000</span>
+                <span class="riichi-pill hidden" id="p2-riichi">立直</span>
+                <span class="action-toast hidden" id="p2-toast"></span>
+              </div>
+              <div class="ai-hand-meld-row orient-hand-top">
+                <div class="ai-concealed-hand" id="p2-hand"></div>
+                <div class="ai-melds-row" id="p2-melds"></div>
+              </div>
+            </div>
+
+            <!-- 2. 中段（左：上家 ── 中央：四方河＋センターパネル ── 右：下家） -->
+            <div class="table-middle-zone">
+              <!-- 上家 (seat 3 / 左側: 右90度回転の手牌＆副露) -->
+              <div class="seat-edge seat-left" id="seat-3">
+                <div class="player-header vertical-header">
+                  <span class="wind-badge" id="p3-wind">北</span>
+                  <span class="player-name" id="p3-name">AI 雀神・巌 (上家)</span>
+                  <span class="player-score" id="p3-score">25,000</span>
+                  <span class="riichi-pill hidden" id="p3-riichi">立直</span>
+                  <span class="action-toast hidden" id="p3-toast"></span>
+                </div>
+                <div class="ai-side-slot">
+                  <div class="ai-hand-meld-row orient-hand-left">
+                    <div class="ai-concealed-hand" id="p3-hand"></div>
+                    <div class="ai-melds-row" id="p3-melds"></div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 中央：4方向の河（6枚切り×3段）＋中央情報パネル -->
+              <div class="center-arena">
+                <!-- 対家の河 (180度回転) -->
+                <div class="river-slot river-slot-top">
+                  <div class="river-6grid orient-top" id="p2-river"></div>
+                </div>
+
+                <div class="center-arena-mid">
+                  <!-- 上家の河 (右90度回転) -->
+                  <div class="river-slot river-slot-left">
+                    <div class="river-6grid orient-left" id="p3-river"></div>
+                  </div>
+
+                  <!-- 中央情報ボックス（サイコロ・局表示・ドラ・手番表示） -->
+                  <div class="center-info-box" id="center-info-box">
+                    <div style="display:flex; align-items:center; gap:6px; justify-content:center;">
+                      <span class="match-mode-pill" id="match-mode-pill">東風戦</span>
+                      <div class="round-title" id="match-round-label">東1局</div>
+                    </div>
+                    <div class="center-counters">
+                      <span>本場:<strong id="match-honba">0</strong></span>
+                      <span>供託:<strong id="match-riichi-sticks">0</strong></span>
+                      <span>残:<strong id="match-rem-tiles">70</strong></span>
+                    </div>
+                    <div class="dora-box">
+                      <div id="match-dora-indicators" class="mini-tiles-row"></div>
+                      <div class="dora-names-line">ドラ: <strong id="match-dora-names">-</strong></div>
+                    </div>
+                    <div class="turn-status-line" id="match-turn-indicator">あなたの手番です</div>
+                    <div class="match-ai-rate">
+                      AI一致率: <strong id="match-ai-rate-val">100%</strong>
+                    </div>
+                  </div>
+
+                  <!-- 下家の河 (左90度回転) -->
+                  <div class="river-slot river-slot-right">
+                    <div class="river-6grid orient-right" id="p1-river"></div>
+                  </div>
+                </div>
+
+                <!-- 自家の河 (正向き 0度) -->
+                <div class="river-slot river-slot-bottom">
+                  <div class="river-6grid orient-bottom" id="p0-river"></div>
+                </div>
+              </div>
+
+              <!-- 下家 (seat 1 / 右側: 左90度回転の手牌＆副露) -->
+              <div class="seat-edge seat-right" id="seat-1">
+                <div class="ai-side-slot">
+                  <div class="ai-hand-meld-row orient-hand-right">
+                    <div class="ai-concealed-hand" id="p1-hand"></div>
+                    <div class="ai-melds-row" id="p1-melds"></div>
+                  </div>
+                </div>
+                <div class="player-header vertical-header">
+                  <span class="wind-badge" id="p1-wind">南</span>
+                  <span class="player-name" id="p1-name">AI 雀神・颯 (下家)</span>
+                  <span class="player-score" id="p1-score">25,000</span>
+                  <span class="riichi-pill hidden" id="p1-riichi">立直</span>
+                  <span class="action-toast hidden" id="p1-toast"></span>
+                </div>
+              </div>
+            </div>
+
+            <!-- 凡例バー（手出し・ツモ切りの見分け方） -->
+            <div class="river-legend-bar">
+              <span>🔍 <strong>河の表示凡例:</strong></span>
+              <span class="legend-item"><span class="legend-dot tedashi"></span> 手出し（明るい牌面＋左上オレンジ印）</span>
+              <span class="legend-item"><span class="legend-dot tsumogiri"></span> ツモ切り（少し落ち着いた牌面＋右下ブルー印）</span>
+              <span class="legend-item"><span class="legend-dot latest"></span> 直近の最新打牌（ゴールド発光）</span>
+            </div>
+
+            <!-- ポン・チー・カン・ロン発生時の大型ハイライト＆アクションバー -->
+            <div id="call-highlight-banner" class="call-highlight-banner hidden"></div>
+
+            <!-- 3. 自家 (seat 0: プレイヤー) -->
+            <div class="user-area" id="seat-0">
+              <div class="user-status-bar">
+                <div class="player-header">
+                  <span class="wind-badge dealer" id="p0-wind">東</span>
+                  <span class="player-name" id="p0-name">あなた</span>
+                  <span class="player-score" id="p0-score">25,000</span>
+                  <span class="riichi-pill hidden" id="p0-riichi">立直中</span>
+                  <span class="shanten-badge" id="match-shanten-badge">1シャンテン</span>
+                  <span class="action-toast hidden" id="p0-toast"></span>
+                </div>
+
+                <!-- アクションボタン群（ツモ・リーチ・ポン・チー・カン・ロン） -->
+                <div class="action-buttons" id="match-action-buttons"></div>
+              </div>
+
+              <div class="user-hand-row">
+                <div class="hand-tiles-container" id="match-user-hand"></div>
+                <div class="melds-container" id="match-user-melds"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 局終了モーダル／結果オーバーレイ -->
+          <div id="match-round-result" class="round-result-card hidden"></div>
+        </div>
+
+        <!-- 右：リアルタイムAIコーチ＆打牌比較パネル -->
+        <aside class="coach-sidebar">
+          <div class="panel-card">
+            <div class="panel-header">
+              <h3>🤖 リアルタイムAI検討 (Aegis-MJ)</h3>
+              <span class="turn-pill" id="coach-turn-pill">1巡目</span>
+            </div>
+            <div id="coach-commentary" class="ai-commentary-box">
+              対局を開始しています...
+            </div>
+            <div id="coach-riichi-box" class="riichi-advice-box hidden"></div>
+
+            <!-- 6大悩みポイント別・重点戦術アドバイス -->
+            <div id="coach-focus-advices" class="focus-advices-stack"></div>
+
+            <h4>打牌候補ランキング（AI評価値 ＆ 受け入れ ＆ 危険度）</h4>
+            <div class="candidates-table-wrap">
+              <table class="candidates-table" id="match-candidates-table">
+                <thead>
+                  <tr>
+                    <th>打牌</th>
+                    <th>AI推奨度</th>
+                    <th>向聴</th>
+                    <th>受け入れ</th>
+                    <th>良形率</th>
+                    <th>危険度</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel-card">
+            <h3>📜 対局ログ</h3>
+            <ul id="match-logs-list" class="logs-list"></ul>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ==================== 2. 実戦「何切る」ドリルタブ ==================== -->
+    <section id="tab-nanikiru" class="tab-panel">
+      <div class="drill-layout">
+        <div class="drill-main">
+          <div class="panel-card">
+            <div class="drill-toolbar">
+              <div class="drill-mode-group">
+                <button class="btn btn-primary" id="btn-nk-mixed">🎲 総合ランダム出題</button>
+                <button class="btn btn-secondary" id="btn-nk-curated">⭐ 厳選・名問から出題</button>
+                <select id="select-nk-curated" class="select-input">
+                  <option value="">📚 名問リストから選ぶ...</option>
+                </select>
+              </div>
+              <span class="category-tag" id="nk-category-tag">牌効率・複合形</span>
+            </div>
+
+            <!-- 6大悩みテーマ別・重点出題ボタン群 -->
+            <div class="topic-filter-bar">
+              <span class="topic-label">🎯 重点テーマ特訓:</span>
+              <button class="btn btn-outline btn-topic" data-topic="taatsu_over">① ターツオーバー選択</button>
+              <button class="btn btn-outline btn-topic" data-topic="speed_vs_value">② 受け入れ vs 打点</button>
+              <button class="btn btn-outline btn-topic" data-topic="isolated_order">③ 孤立牌の切り順</button>
+              <button class="btn btn-outline btn-topic" data-topic="iso_vs_taatsu">④ 孤立牌 vs ターツ</button>
+              <button class="btn btn-outline btn-topic" data-topic="taatsu_compare">⑤ ターツ同士の比較</button>
+              <button class="btn btn-outline btn-topic" data-topic="defense_push_fold">⑥ 河の危険度・押し引き</button>
+            </div>
+
+            <h2 id="nk-title" class="drill-title">問題を読み込み中...</h2>
+
+            <!-- 場況ヘッダー -->
+            <div class="situation-bar">
+              <div class="sit-item">場風・自風: <strong id="nk-winds">東場 南家</strong></div>
+              <div class="sit-item">巡目: <strong id="nk-turn">6巡目</strong></div>
+              <div class="sit-item dora-inline">
+                <span>ドラ表示:</span>
+                <span id="nk-dora-ind" class="mini-tiles-row"></span>
+                <span>(ドラ: <strong id="nk-dora-name">-</strong>)</span>
+              </div>
+              <div class="sit-item">現在: <strong id="nk-shanten-text">-</strong></div>
+            </div>
+
+            <!-- 他家リーチ等の場況＆捨て牌（河）表示 -->
+            <div id="nk-opponents-box" class="nk-opponents-box hidden"></div>
+
+            <!-- ヒント表示 -->
+            <div id="nk-hint-box" class="hint-banner"></div>
+
+            <!-- 問題の手牌（クリックで回答） -->
+            <div class="question-prompt">👇 切る牌をクリックして解答してください</div>
+            <div class="hand-tiles-container large-hand" id="nk-hand-container"></div>
+          </div>
+
+          <!-- 解答結果＆AI解説カード -->
+          <div id="nk-result-card" class="panel-card hidden">
+            <div id="nk-verdict-banner" class="verdict-banner"></div>
+            <div id="nk-ai-commentary" class="ai-commentary-box"></div>
+            <div id="nk-focus-advices" class="focus-advices-stack"></div>
+
+            <h4>全打牌候補のAI推奨度・受け入れ枚数・有効牌一覧</h4>
+            <div class="candidates-table-wrap">
+              <table class="candidates-table" id="nk-candidates-table">
+                <thead>
+                  <tr>
+                    <th>順位</th>
+                    <th>打牌</th>
+                    <th>AI推奨度</th>
+                    <th>向聴</th>
+                    <th>受け入れ</th>
+                    <th>良形率</th>
+                    <th>推定打点</th>
+                    <th>危険度</th>
+                    <th>有効牌（受け入れ内訳）</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 2.5. リーチ待ち読み・当たり牌絞り込みトレーニングタブ ==================== -->
+    <section id="tab-riichi-reading" class="tab-panel">
+      <div class="rr-layout">
+        <!-- コントロール＆タイマーバー -->
+        <div class="panel-card rr-toolbar-card">
+          <div class="rr-toolbar-top">
+            <div>
+              <h2>🎯 リーチ待ち読み・当たり牌絞り込みトレーナー</h2>
+              <p class="subtitle">
+                他家リーチの河・壁（4枚見え）・早切り・宣言牌周辺（2枚見え除外）から、本命の両面筋と危険な愚形候補をすべて選び抜きます。
+              </p>
+            </div>
+            <div class="rr-timer-box">
+              <select id="rr-timer-mode" class="select-input" title="タイマーモード">
+                <option value="countup" selected>⏱️ カウントアップ</option>
+                <option value="limit_60">⏳ 制限時間 60秒</option>
+                <option value="limit_45">⏳ 制限時間 45秒</option>
+                <option value="limit_30">⏳ 制限時間 30秒</option>
+              </select>
+              <div id="rr-timer-display" class="rr-timer-display">00:00</div>
+            </div>
+          </div>
+
+          <div class="rr-controls-row">
+            <div class="rr-control-group">
+              <span class="topic-label">難易度:</span>
+              <button class="btn btn-outline btn-topic active-topic rr-diff-btn" data-diff="standard">📘 標準（消去法・壁・早切り・愚形）</button>
+              <button class="btn btn-outline btn-topic rr-diff-btn" data-diff="advanced">🔥 上級（宣言牌隣接壁・矛盾チェック）</button>
+            </div>
+            <div class="rr-control-group">
+              <span class="topic-label">待ち形:</span>
+              <select id="rr-wait-type" class="select-input">
+                <option value="mixed" selected>🎲 ミックス（両面＋愚形）</option>
+                <option value="ryanmen">⚡ 両面待ち中心</option>
+                <option value="gukei">🎯 愚形待ち（カン/ペン/シャンポン）</option>
+                <option value="kanchan">カンチャン待ち</option>
+                <option value="penchan">ペンチャン待ち</option>
+                <option value="shanpon">シャンポン待ち</option>
+              </select>
+              <button id="btn-rr-new" class="btn btn-primary">🎲 新しい問題を出題</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 盤面情報（実戦麻雀卓レイアウト：中央情報盤＋周囲4家の河＋自分の手牌） -->
+        <div class="panel-card rr-board-card">
+          <div class="situation-bar rr-sit-bar">
+            <div class="sit-item">リーチ者: <strong id="rr-riichi-name" style="color:#fda4af;">-</strong></div>
+            <div class="sit-item">現在巡目: <strong id="rr-turn">9巡目</strong></div>
+            <div class="sit-item">
+              <span id="rr-diff-badge" class="category-tag">標準モード</span>
+            </div>
+            <div class="sit-item" style="margin-left:auto;">
+              <label class="toggle-switch" title="ONにすると対面・上家・下家の河を回転させず正向きで表示します">
+                <input type="checkbox" id="rr-toggle-upright" />
+                <span class="slider"></span>
+                <span class="toggle-label">🧭 河を正向き表示</span>
+              </label>
+            </div>
+          </div>
+
+          <div id="rr-error-banner" class="hint-banner hidden" style="border-color:#f43f5e; background:rgba(244,63,94,0.16); color:#fecdd3; margin-bottom:10px;"></div>
+
+          <!-- 実戦麻雀卓ボード（中央に点数・本場・供託・場風/局・ドラ表示牌、周囲に4家の河） -->
+          <div class="rr-table-felt">
+            <div class="rr-mahjong-table" id="rr-mahjong-table">
+              <!-- 上：対面の河 -->
+              <div class="rr-seat-area rr-seat-top" id="rr-seat-2">
+                <div class="rr-seat-plate" id="rr-plate-2"></div>
+                <div class="rr-river-frame rr-river-frame-top" id="rr-river-frame-2">
+                  <div class="rr-river-6grid rr-orient-top" id="rr-river-2"></div>
+                </div>
+              </div>
+
+              <!-- 中段：左(上家河) ── 中央(4家点数・局・本場・供託・ドラ表示牌) ── 右(下家河) -->
+              <div class="rr-table-middle">
+                <!-- 左：上家の河 -->
+                <div class="rr-seat-area rr-seat-left" id="rr-seat-3">
+                  <div class="rr-seat-plate" id="rr-plate-3"></div>
+                  <div class="rr-river-frame rr-river-frame-side" id="rr-river-frame-3">
+                    <div class="rr-river-6grid rr-orient-left" id="rr-river-3"></div>
+                  </div>
+                </div>
+
+                <!-- 中央卓盤（全自動卓サイコロ・点数・ドラボックス） -->
+                <div class="rr-center-board" id="rr-center-board">
+                  <!-- 上辺：対面の点数＆リーチ棒 -->
+                  <div class="rr-cb-edge rr-cb-top" id="rr-cb-score-2"></div>
+
+                  <div class="rr-cb-middle">
+                    <!-- 左辺：上家の点数＆リーチ棒 -->
+                    <div class="rr-cb-edge rr-cb-left" id="rr-cb-score-3"></div>
+
+                    <!-- ど真ん中：場風・局数・本場・供託・ドラ表示牌 -->
+                    <div class="rr-cb-core">
+                      <div class="rr-cb-round" id="rr-cb-round-label">東1局</div>
+                      <div class="rr-cb-sticks">
+                        <span class="rr-stick-item" title="本場（100点棒）">
+                          <span class="rr-stick-icon honba"></span>
+                          <strong id="rr-cb-honba">0</strong>本場
+                        </span>
+                        <span class="rr-stick-item" title="供託（1000点リーチ棒）">
+                          <span class="rr-stick-icon kyotaku"></span>
+                          供託<strong id="rr-cb-riichi-sticks">1</strong>
+                        </span>
+                      </div>
+                      <div class="rr-cb-dora">
+                        <div class="rr-cb-dora-label">ドラ表示</div>
+                        <div id="rr-dora-ind" class="mini-tiles-row"></div>
+                        <div class="rr-cb-dora-name">ドラ: <strong id="rr-dora-name">-</strong></div>
+                      </div>
+                    </div>
+
+                    <!-- 右辺：下家の点数＆リーチ棒 -->
+                    <div class="rr-cb-edge rr-cb-right" id="rr-cb-score-1"></div>
+                  </div>
+
+                  <!-- 下辺：自家の点数＆リーチ棒 -->
+                  <div class="rr-cb-edge rr-cb-bottom" id="rr-cb-score-0"></div>
+                </div>
+
+                <!-- 右：下家の河 -->
+                <div class="rr-seat-area rr-seat-right" id="rr-seat-1">
+                  <div class="rr-river-frame rr-river-frame-side" id="rr-river-frame-1">
+                    <div class="rr-river-6grid rr-orient-right" id="rr-river-1"></div>
+                  </div>
+                  <div class="rr-seat-plate" id="rr-plate-1"></div>
+                </div>
+              </div>
+
+              <!-- 下：自家の河 -->
+              <div class="rr-seat-area rr-seat-bottom" id="rr-seat-0">
+                <div class="rr-river-frame rr-river-frame-bottom" id="rr-river-frame-0">
+                  <div class="rr-river-6grid rr-orient-bottom" id="rr-river-0"></div>
+                </div>
+                <div class="rr-seat-plate" id="rr-plate-0"></div>
+              </div>
+            </div>
+
+            <!-- 河の表示凡例 -->
+            <div class="river-legend-bar" style="margin-bottom: 12px;">
+              <span>🔍 <strong>河の見方:</strong></span>
+              <span class="legend-item"><span class="legend-dot tedashi"></span> 手出し</span>
+              <span class="legend-item"><span class="legend-dot tsumogiri"></span> ツモ切り</span>
+              <span class="legend-item"><span class="legend-dot latest"></span> 横向き＋金枠＝リーチ宣言牌</span>
+              <span class="legend-item" style="color:#fde047;">★ リーチ者1〜4巡目は早切り判定対象</span>
+            </div>
+
+            <!-- 自分の手牌（13〜14枚） -->
+            <div class="rr-user-hand-area">
+              <div class="rr-section-label">
+                <span>🖐️ 自分の手牌（<span id="rr-hand-count">13</span>枚）</span>
+                <span class="rr-tip-muted">※ 自分の手牌も含めて「4枚見えの壁」「2枚見えの愚形除外」をカウントしてください</span>
+              </div>
+              <div id="rr-user-hand" class="hand-tiles-container"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 解答選択パネル（全34種 / 数牌27種・思考補助マーク付き） -->
+        <div class="panel-card rr-selector-card" id="rr-selector-card">
+          <div class="rr-selector-header">
+            <div>
+              <h3>👇 当たり確率が高い牌（本命の両面筋 ＆ 危険な愚形候補）をすべて選択</h3>
+              <p class="subtitle">
+                左クリックで現在の操作モードを適用 ／ <strong>右クリック</strong>でいつでも「消去（グレーアウト）→ 壁マーク → 解除」を素早く切り替えできます。
+              </p>
+            </div>
+            <div class="rr-selector-actions">
+              <label class="toggle-switch" title="字牌を隠して数牌27種のみ表示します">
+                <input type="checkbox" id="rr-toggle-27" />
+                <span class="slider"></span>
+                <span class="toggle-label">数牌27種のみ表示</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="rr-tool-modes">
+            <span class="topic-label">クリック操作モード:</span>
+            <button class="btn btn-outline btn-topic active-topic rr-tool-btn" data-tool="select">🎯 本命・危険牌を選択</button>
+            <button class="btn btn-outline btn-topic rr-tool-btn" data-tool="elim">✂️ 消去マーク（グレーアウト）</button>
+            <button class="btn btn-outline btn-topic rr-tool-btn" data-tool="wall">🧱 壁（4枚見え）マーク</button>
+            <span class="rr-tool-spacer"></span>
+            <button id="btn-rr-clear-marks" class="btn btn-outline btn-sm">🧹 メモ消去</button>
+            <button id="btn-rr-clear-select" class="btn btn-outline btn-sm">↩ 選択リセット</button>
+          </div>
+
+          <div id="rr-tile-picker" class="rr-tile-picker"></div>
+
+          <div class="rr-submit-bar">
+            <div class="rr-selected-summary">
+              <span>選択中の危険牌 (<strong id="rr-selected-count">0</strong>種):</span>
+              <span id="rr-selected-badges" class="rr-badges-inline"></span>
+            </div>
+            <div style="display:flex; gap:10px; align-items:center;">
+              <span id="rr-submit-warn" class="rr-warn-text hidden"></span>
+              <button id="btn-rr-submit" class="btn btn-primary btn-lg">✅ 解答する</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 解答結果＆ステップ別自動解説パネル -->
+        <div id="rr-result-section" class="rr-result-section hidden">
+          <div class="panel-card">
+            <div id="rr-verdict-banner" class="rr-verdict-banner"></div>
+
+            <!-- リーチ者の手牌＆正解待ち公開 -->
+            <div class="rr-reveal-box">
+              <div class="rr-reveal-header">
+                <h3>🎴 リーチ者の手牌公開 ＆ 正解の待ち牌</h3>
+                <span id="rr-wait-cat-badge" class="category-tag">両面待ち</span>
+              </div>
+              <div class="rr-reveal-row">
+                <div>
+                  <div class="rr-mini-label">リーチ者手牌（13枚）＋ 宣言牌</div>
+                  <div id="rr-reveal-hand" class="hand-tiles-container"></div>
+                </div>
+                <div class="rr-reveal-waits-box">
+                  <div class="rr-mini-label">正解の待ち牌</div>
+                  <div id="rr-reveal-waits" class="mini-tiles-row"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 選択結果の照合（的中・見落とし・過剰選択） -->
+            <div class="rr-diff-grid" id="rr-diff-grid"></div>
+          </div>
+
+          <!-- ステップ1〜3 自動解説カード -->
+          <div class="rr-steps-grid">
+            <div class="panel-card rr-step-card">
+              <div class="rr-step-badge step1">STEP 1</div>
+              <h3>📐 両面筋の絞り込み結果</h3>
+              <div id="rr-step1-meta" class="rr-step-meta"></div>
+              <div id="rr-step1-text" class="ai-commentary-box"></div>
+            </div>
+
+            <div class="panel-card rr-step-card">
+              <div class="rr-step-badge step2">STEP 2</div>
+              <h3>🔍 愚形候補の絞り込み結果（宣言牌周辺）</h3>
+              <div id="rr-step2-around" class="rr-around-grid"></div>
+              <div id="rr-step2-text" class="ai-commentary-box"></div>
+            </div>
+
+            <div class="panel-card rr-step-card" id="rr-step3-card">
+              <div class="rr-step-badge step3">STEP 3</div>
+              <h3>🧩 応用・矛盾判定（隣接壁 × 過去捨て牌）</h3>
+              <div id="rr-step3-meta" class="rr-step-meta"></div>
+              <div id="rr-step3-text" class="ai-commentary-box"></div>
+            </div>
+          </div>
+
+          <div class="rr-next-bar">
+            <button id="btn-rr-next" class="btn btn-primary btn-lg">➡️ 次の問題へ進む</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 3. 牌効率トレーナー＆計算機タブ ==================== -->
+    <section id="tab-efficiency" class="tab-panel">
+      <div class="drill-layout">
+        <div class="panel-card">
+          <div class="drill-toolbar">
+            <div class="drill-mode-group">
+              <button class="btn btn-primary eff-gen-btn" data-cat="1shanten">⚡ 1シャンテン問題</button>
+              <button class="btn btn-secondary eff-gen-btn" data-cat="2shanten">🔥 2シャンテン問題</button>
+              <button class="btn btn-secondary eff-gen-btn" data-cat="chinitsu">🌊 清一色（メンチン）特訓</button>
+              <button class="btn btn-outline eff-gen-btn" data-cat="random">🎲 ランダム中盤手牌</button>
+            </div>
+          </div>
+
+          <!-- カスタム手牌入力バー -->
+          <div class="custom-input-bar">
+            <label for="input-custom-hand">任意の牌姿を入力 (0=赤5):</label>
+            <input
+              type="text"
+              id="input-custom-hand"
+              class="text-input"
+              placeholder="例: 23456m23467p3488s"
+              value="23456m23467p3488s"
+            />
+            <label for="input-custom-dora">ドラ表示:</label>
+            <input type="text" id="input-custom-dora" class="text-input small-input" value="4m" />
+            <button id="btn-analyze-custom" class="btn btn-secondary">🔍 手牌を解析</button>
+          </div>
+
+          <div class="situation-bar">
+            <div class="sit-item">手牌コード: <code id="eff-hand-code">-</code></div>
+            <div class="sit-item">シャンテン数: <strong id="eff-shanten-detail">-</strong></div>
+            <div class="sit-item dora-inline">
+              <span>ドラ: <strong id="eff-dora-name">-</strong></span>
+            </div>
+          </div>
+
+          <div class="question-prompt">👇 最も受け入れ（牌効率）が広いと思う牌をクリックしてください</div>
+          <div class="hand-tiles-container large-hand" id="eff-hand-container"></div>
+        </div>
+
+        <div id="eff-result-card" class="panel-card hidden">
+          <div id="eff-verdict-banner" class="verdict-banner"></div>
+          <div id="eff-ai-commentary" class="ai-commentary-box"></div>
+          <div id="eff-focus-advices" class="focus-advices-stack"></div>
+          <p class="sim-tip">💡 下の表の「有効牌」をクリックすると、その牌をツモった後の次巡14枚に手牌を進めて連続トレーニングできます！</p>
+          <div class="candidates-table-wrap">
+            <table class="candidates-table" id="eff-candidates-table">
+              <thead>
+                <tr>
+                  <th>順位</th>
+                  <th>打牌</th>
+                  <th>向聴</th>
+                  <th>受け入れ枚数</th>
+                  <th>良形テンパイ率</th>
+                  <th>AI推奨度</th>
+                  <th>有効牌（クリックでツモ進行シミュレート）</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 4. 成績・苦手復習＆ブックマークタブ ==================== -->
+    <section id="tab-dashboard" class="tab-panel">
+      <div class="dashboard-grid">
+        <!-- 統合レベル＆5軸レーダー＆優先改善 -->
+        <div class="diag-report-grid">
+          <div class="panel-card">
+            <div class="panel-header">
+              <h3>🕸️ 統合5軸スキルプロファイル</h3>
+              <button class="btn btn-primary" onclick="switchTab('diagnostic'); startDiagnostic('quick');">⚡ クイック再診断(15問)</button>
+            </div>
+            <div id="dash-rank-banner" class="dash-rank-banner"></div>
+            <div id="dash-radar-chart" class="radar-wrap"></div>
+            <div id="dash-axis-bars" class="axis-bars-list"></div>
+          </div>
+
+          <div class="panel-card">
+            <h3>🎯 累計ミス原因ランキング ＆ 今日の改善処方箋</h3>
+            <p class="subtitle" style="margin-bottom:10px;">診断テスト・何切る・牌効率・AI対局のすべてから「最も失点が大きい癖」を集計しています。</p>
+            <div id="dash-prescriptions-box" class="prescriptions-list"></div>
+          </div>
+        </div>
+
+        <!-- 成長推移グラフ＆実戦対局スタッツ -->
+        <div class="diag-report-grid">
+          <div class="panel-card">
+            <h3>📈 診断スコアの成長推移</h3>
+            <div id="dash-trend-chart" class="trend-chart-wrap"></div>
+          </div>
+
+          <div class="panel-card">
+            <h3>⚔️ 実戦AI対局スタッツ（自動蓄積）</h3>
+            <div id="dash-match-insight" class="hint-banner hidden" style="margin-bottom:10px;"></div>
+            <div class="stats-cards" id="dash-match-stats-cards"></div>
+          </div>
+        </div>
+
+        <div class="panel-card">
+          <h3>📊 ドリル累計サマリー</h3>
+          <div class="stats-cards" id="stats-summary-cards"></div>
+        </div>
+
+        <div class="panel-card">
+          <h3>🔥 苦手問題復習リスト（ミスした何切る・牌効率・診断問題）</h3>
+          <p class="subtitle">間違えた問題が原因タグ・EVロス付きで自動ストックされます。「復習する」で計算機に展開できます。</p>
+          <div id="mistakes-list-container" class="review-list"></div>
+        </div>
+
+        <div class="panel-card">
+          <h3>⭐ ブックマークした局面</h3>
+          <div id="bookmarks-list-container" class="review-list"></div>
+        </div>
+
+        <div class="panel-card progress-sync-card">
+          <div class="panel-header">
+            <div>
+              <h3>💾 学習データのバックアップ ＆ PC⇄スマホ引継ぎ</h3>
+              <p class="subtitle">Web版（GitHub Pages）の学習履歴はブラウザ内に保存されます。JSONファイル経由でPCとスマホ間のデータ移行やバックアップができます。</p>
+            </div>
+            <div class="progress-sync-actions">
+              <button type="button" id="btn-export-progress" class="btn btn-primary">📥 学習データJSON保存</button>
+              <label class="btn btn-outline" style="cursor:pointer; margin:0;">
+                📂 学習データJSON読込
+                <input type="file" id="input-import-progress" accept=".json" style="display:none;" />
+              </label>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ==================== 牌譜検討＆外部AI牌譜出力モーダル ==================== -->
+  <div id="paifu-review-modal" class="paifu-modal-backdrop hidden">
+    <div class="paifu-modal-dialog">
+      <div class="paifu-modal-header">
+        <div>
+          <h2>📼 牌譜検討 ＆ 外部麻雀AI形式エクスポート</h2>
+          <p class="subtitle" style="margin:2px 0 0;">天鳳6形式（NAGA / Mortal対応）・MJAI形式（Mortal / Akochan対応）・雀神スタジオ詳細検討モード</p>
+        </div>
+        <button id="btn-close-paifu-modal" class="btn btn-outline">✕ 閉じる</button>
+      </div>
+
+      <div class="paifu-toolbar">
+        <div class="paifu-toolbar-group">
+          <label style="font-size:0.82rem; color:#cbd5e1;">対局履歴:</label>
+          <select id="select-paifu-history" class="select-input" style="min-width:240px;"></select>
+          <label class="btn btn-outline" style="cursor:pointer; margin:0;">
+            📂 検討JSON読込
+            <input type="file" id="input-paifu-import" accept=".json" style="display:none;" />
+          </label>
+        </div>
+        <div class="paifu-toolbar-group">
+          <span class="rule-switch-label">⚖️ 検討ルール:</span>
+          <div class="rule-segmented" id="paifu-rule-switcher">
+            <button type="button" class="rule-seg-btn active" data-rule="last_avoid">🛡️ ラス回避</button>
+            <button type="button" class="rule-seg-btn" data-rule="top_prize">🏆 トップ取り (Mリーグ)</button>
+          </div>
+        </div>
+        <div class="paifu-toolbar-group">
+          <button id="btn-export-tenhou" class="btn btn-primary" title="NAGA・Mortal・天鳳牌譜ビューア等で読み込める天鳳6形式JSONをダウンロード">📥 天鳳6 JSON (NAGA/Mortal)</button>
+          <button id="btn-copy-tenhou" class="btn btn-outline" title="天鳳6形式JSONをクリップボードにコピー">📋 天鳳JSONコピー</button>
+          <button id="btn-export-mjai" class="btn btn-secondary" title="Mortal・Akochan・mjai-reviewerで直接読み込めるMJAI JSONLをダウンロード">📥 MJAI JSONL (Mortal/Akochan)</button>
+          <button id="btn-export-janshin" class="btn btn-outline" title="全巡のAI検討データ付きの雀神スタジオ形式JSONを保存">💾 検討用JSON保存</button>
+        </div>
+      </div>
+
+      <div id="paifu-review-body" class="paifu-review-body">
+        <p style="color:#94a3b8; text-align:center; padding:30px;">牌譜データを読み込み中...</p>
+      </div>
+    </div>
+  </div>
+
+  <script src="./api_client.js?v=20261216e"></script>
+  <script src="./app.js?v=20261216e"></script>
+  <script src="./riichi_reading.js?v=20261216e"></script>
+</body>
+</html>
+

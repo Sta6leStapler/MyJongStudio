@@ -1,0 +1,19 @@
+{
+  "name": "雀神スタジオ (Janshin Studio)",
+  "short_name": "雀神スタジオ",
+  "description": "麻雀AI対局・弱点診断・実戦何切る・リーチ待ち読み・牌効率トレーニング",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0b1512",
+  "theme_color": "#0d1b17",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
