@@ -25,6 +25,8 @@ from backend.ai_brain import (
     decide_ai_self_kan,
     classify_decision_mistake,
     evaluate_user_meld_decision,
+    evaluate_meld_options_for_coach,
+    evaluate_self_kan_for_coach,
 )
 from backend.storage import record_match_round
 from backend.paifu import (
@@ -40,11 +42,28 @@ STARTING_WIND_TO_DEALER = {
     "west": 2,   # 自分が西家 -> 親はseat 2(対家)
     "north": 1,  # 自分が北家 -> 親はseat 1(下家)
 }
-AI_STYLES = {
-    1: "speed_furo",   # AI 雀神・颯 (下家): 速攻・副露型
-    2: "balanced",     # AI 雀神・凛 (対家): 現代バランス型
-    3: "value_menzen", # AI 雀神・巌 (上家): 門前・高打点型
+AI_CHARACTER_CATALOG: Dict[str, Dict[str, str]] = {
+    "speed_furo": {
+        "key": "speed_furo",
+        "name": "AI 雀神・颯",
+        "label": "速攻・副露型",
+        "desc": "役牌や喰いタンから積極的に鳴いて最速アガリを狙うスピード重視のAI。",
+    },
+    "balanced": {
+        "key": "balanced",
+        "name": "AI 雀神・凛",
+        "label": "現代バランス型",
+        "desc": "牌効率・打点・押し引き・守備を高水準で両立する現代麻雀AI。",
+    },
+    "value_menzen": {
+        "key": "value_menzen",
+        "name": "AI 雀神・巌",
+        "label": "門前・高打点型",
+        "desc": "鳴きを控え門前リーチ・ドラ・満貫以上の高打点手を狙う重量級AI。",
+    },
 }
+AI_STYLE_KEYS = ["speed_furo", "balanced", "value_menzen"]
+SEAT_POS_LABELS = {0: "自家", 1: "下家", 2: "対家", 3: "上家"}
 
 
 class LocalMatchGame:
@@ -67,12 +86,16 @@ class LocalMatchGame:
         self.honba: int = 0
         self.riichi_sticks: int = 0
         self.scores: List[int] = [25000, 25000, 25000, 25000]
-        self.player_names = [
-            "あなた (自家)",
-            "AI 雀神・颯 (下家)",
-            "AI 雀神・凛 (対家)",
-            "AI 雀神・巌 (上家)",
-        ]
+        # 初期状態は3種類のAIをランダムに下家・対家・上家へ配置
+        init_order = list(AI_STYLE_KEYS)
+        random.shuffle(init_order)
+        self.seat_ai_styles: Dict[int, str] = {
+            1: init_order[0],
+            2: init_order[1],
+            3: init_order[2],
+        }
+        self.player_names: List[str] = ["あなた (自家)", "", "", ""]
+        self._sync_player_names_from_styles()
         self.step_events: List[Dict[str, Any]] = []
         self.blind_mode: bool = False
         self.match_ended: bool = False
@@ -84,6 +107,44 @@ class LocalMatchGame:
         self.next_kyoku_index: int = 0
         self.next_honba: int = 0
         self.start_new_round(reset_match=True, match_mode="tonpu", starting_wind="east")
+
+    def _sync_player_names_from_styles(self) -> None:
+        self.player_names = ["あなた (自家)"]
+        for seat in (1, 2, 3):
+            st_key = self.seat_ai_styles.get(seat, "balanced")
+            meta = AI_CHARACTER_CATALOG.get(st_key, AI_CHARACTER_CATALOG["balanced"])
+            self.player_names.append(f"{meta['name']} ({SEAT_POS_LABELS[seat]})")
+
+    def set_ai_opponents(
+        self,
+        mode: Optional[str] = None,
+        styles: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        """対戦AIのラインナップをランダム配置または各席指定で変更する"""
+        if mode == "shuffle":
+            order = list(AI_STYLE_KEYS)
+            random.shuffle(order)
+            # 同じ並びにならないよう1回再シャッフルを試みる
+            cur = [self.seat_ai_styles.get(1), self.seat_ai_styles.get(2), self.seat_ai_styles.get(3)]
+            if order == cur:
+                order = order[1:] + order[:1]
+            self.seat_ai_styles = {1: order[0], 2: order[1], 3: order[2]}
+        elif mode == "random_all":
+            self.seat_ai_styles = {
+                1: random.choice(AI_STYLE_KEYS),
+                2: random.choice(AI_STYLE_KEYS),
+                3: random.choice(AI_STYLE_KEYS),
+            }
+        elif styles and len(styles) >= 3:
+            for idx, seat in enumerate((1, 2, 3)):
+                val = str(styles[idx] or "random")
+                if val in AI_CHARACTER_CATALOG:
+                    self.seat_ai_styles[seat] = val
+                else:
+                    self.seat_ai_styles[seat] = random.choice(AI_STYLE_KEYS)
+
+        self._sync_player_names_from_styles()
+        return self.get_public_state()
 
     def set_blind_mode(self, enabled: bool) -> Dict[str, Any]:
         self.blind_mode = bool(enabled)
@@ -445,7 +506,7 @@ class LocalMatchGame:
                     has_riichi_threat=has_riichi_threat,
                     remaining_tiles=len(self.live_wall),
                     kan_count=self.kan_count,
-                    ai_style=AI_STYLES.get(seat, "balanced"),
+                    ai_style=self.seat_ai_styles.get(seat, "balanced"),
                 )
                 if kan_dec:
                     if not self._execute_ai_self_kan(seat, kan_dec["kan_type"], kan_dec["tile34"]):
@@ -467,7 +528,7 @@ class LocalMatchGame:
                     melds_count=len(self.melds[seat]),
                     open_melds=self.melds[seat],
                     score_situation=self._infer_score_situation(seat),
-                    ai_style=AI_STYLES.get(seat, "balanced"),
+                    ai_style=self.seat_ai_styles.get(seat, "balanced"),
                     rule_profile=self.rule_profile,
                 )
                 best_cand = ai_eval["best_choice"]
@@ -517,7 +578,7 @@ class LocalMatchGame:
                 visible34=vis34,
                 has_riichi_threat=has_riichi,
                 score_situation=self._infer_score_situation(ai_seat),
-                ai_style=AI_STYLES.get(ai_seat, "balanced"),
+                ai_style=self.seat_ai_styles.get(ai_seat, "balanced"),
                 rule_profile=self.rule_profile,
             )
             if decision and decision["type"] == "pon":
@@ -541,7 +602,7 @@ class LocalMatchGame:
                 visible34=vis34,
                 has_riichi_threat=has_riichi,
                 score_situation=self._infer_score_situation(next_seat),
-                ai_style=AI_STYLES.get(next_seat, "balanced"),
+                ai_style=self.seat_ai_styles.get(next_seat, "balanced"),
                 rule_profile=self.rule_profile,
             )
             if decision and decision["type"] == "chi":
@@ -1394,21 +1455,59 @@ class LocalMatchGame:
                         riichi_discard_ids.append(c["tile"]["id"])
                 can_riichi = len(riichi_discard_ids) > 0
 
+        call_coach_analysis: Optional[Dict[str, Any]] = None
+        opps_for_user = self._get_opponents_info(0)
+        has_riichi_threat = any(o.get("is_riichi", False) for o in opps_for_user)
+
+        if self.phase == "wait_user_call" and self.pending_call_options:
+            pcall = self.pending_call_options
+            if pcall.get("can_pon") or pcall.get("can_chi") or pcall.get("can_kan"):
+                from_rel = (int(pcall.get("from_seat", 1)) - 0) % 4
+                call_coach_analysis = evaluate_meld_options_for_coach(
+                    hand136=self.hands[0],
+                    melds=self.melds[0],
+                    discard_tid=int(pcall["discard_tile"]["id"]),
+                    pending_call=pcall,
+                    from_seat_rel=from_rel,
+                    dora_indicators136=self.dora_indicators,
+                    round_wind=self.round_wind,
+                    seat_wind=self._get_seat_wind(0),
+                    turn=self.turn_count,
+                    visible34=self._get_visible34(),
+                    has_riichi_threat=has_riichi_threat,
+                    score_situation=self._infer_score_situation(0),
+                    rule_profile=self.rule_profile,
+                )
+        elif self.phase == "wait_user_discard" and self_kan_options:
+            call_coach_analysis = evaluate_self_kan_for_coach(
+                hand136=self.hands[0],
+                melds=self.melds[0],
+                self_kan_options=self_kan_options,
+                is_riichi=self.is_riichi[0],
+                has_riichi_threat=has_riichi_threat,
+                remaining_tiles=len(self.live_wall),
+                kan_count=self.kan_count,
+            )
+
         round_label = self._round_label_from_index(self.kyoku_index)
-        style_labels = {1: "速攻・副露型", 2: "バランス型", 3: "門前・高打点型"}
 
         players_state = []
         for p in range(4):
             seat_wind_idx = self._get_seat_wind(p)
+            st_key = self.seat_ai_styles.get(p, "") if p > 0 else "human"
+            st_meta = AI_CHARACTER_CATALOG.get(st_key, {}) if p > 0 else {}
             players_state.append({
                 "seat": p,
                 "name": self.player_names[p],
-                "ai_style_label": style_labels.get(p, ""),
+                "ai_style_key": st_key,
+                "ai_style_label": st_meta.get("label", "プレイヤー" if p == 0 else ""),
+                "ai_style_desc": st_meta.get("desc", "あなた自身の操作席です。" if p == 0 else ""),
                 "score": self.scores[p],
                 "seat_wind": seat_wind_idx,
                 "seat_wind_name": WIND_NAMES[seat_wind_idx],
                 "is_dealer": p == self.dealer_seat,
                 "is_riichi": self.is_riichi[p],
+                "riichi_turn": self.riichi_turn[p],
                 "hand_count": len(self.hands[p]),
                 "hand": [tile136_to_dict(t) for t in self.hands[p]] if (p == 0 or self.phase == "round_end") else [],
                 "discards": self.discards[p],
@@ -1452,6 +1551,9 @@ class LocalMatchGame:
             "self_kan_options": self_kan_options,
             "pending_call": self.pending_call_options,
             "coach_analysis": coach_analysis,
+            "call_coach_analysis": call_coach_analysis,
+            "ai_catalog": list(AI_CHARACTER_CATALOG.values()),
+            "seat_ai_styles": {str(k): v for k, v in self.seat_ai_styles.items()},
             "round_result": self.round_result,
             "ai_match_rate": ai_match_rate,
             "blind_mode": self.blind_mode,

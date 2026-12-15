@@ -111,6 +111,11 @@ class RuleProfileRequest(BaseModel):
     rule_profile: str  # "last_avoid" | "top_prize"
 
 
+class GameOpponentsRequest(BaseModel):
+    mode: Optional[str] = None  # "shuffle" | "random_all" | "custom"
+    styles: Optional[List[str]] = None  # [seat1, seat2, seat3]
+
+
 class GameDiscardRequest(BaseModel):
     tile_id: int
     declare_riichi: bool = False
@@ -361,6 +366,11 @@ def api_game_new_round(
 @app.post("/api/game/rule_profile")
 def api_game_rule_profile(req: RuleProfileRequest):
     return game_session.set_rule_profile(rule_profile=req.rule_profile)
+
+
+@app.post("/api/game/opponents")
+def api_game_opponents(req: GameOpponentsRequest):
+    return game_session.set_ai_opponents(mode=req.mode, styles=req.styles)
 
 
 def _resolve_paifu_record(match_id: Optional[str] = None) -> Dict[str, Any]:

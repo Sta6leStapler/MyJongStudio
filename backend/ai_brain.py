@@ -1732,3 +1732,315 @@ def evaluate_user_meld_decision(
         "ai_action": ai_action,
         "reason": reason,
     }
+
+
+def _softmax_probs_from_scores(scores: List[float], temperature: float = 135.0) -> List[float]:
+    if not scores:
+        return []
+    m = max(scores)
+    exps = [math.exp(max(-20.0, (s - m) / max(1.0, temperature))) for s in scores]
+    tot = sum(exps) or 1.0
+    return [round((e / tot) * 100.0, 1) for e in exps]
+
+
+def evaluate_meld_options_for_coach(
+    hand136: List[int],
+    melds: List[Dict],
+    discard_tid: int,
+    pending_call: Dict[str, Any],
+    from_seat_rel: int,
+    dora_indicators136: List[int],
+    round_wind: int,
+    seat_wind: int,
+    turn: int = 6,
+    visible34: Optional[List[int]] = None,
+    has_riichi_threat: bool = False,
+    score_situation: str = "flat",
+    rule_profile: str = "last_avoid",
+) -> Dict[str, Any]:
+    """
+    リアルタイムAIコーチ向け：ポン・チー・大明槓 vs スルー の全選択肢を
+    推奨度（%）および評価値（EV差）付きで定量評価する。
+    """
+    t34 = discard_tid // 4
+    counts34 = tiles136_to_counts34(hand136)
+    melds_cnt = len(melds)
+    base_sh = calculate_shanten(counts34, melds_cnt)
+    dora_t34s = {get_dora_tile34(d // 4) for d in dora_indicators136}
+    yakuhai_set = {31, 32, 33, 27 + (round_wind % 4), 27 + (seat_wind % 4)}
+    tile_name = tile136_to_dict(discard_tid)["name"]
+
+    ai_rec = decide_ai_meld_call(
+        hand136=hand136,
+        melds=melds,
+        discard_tid=discard_tid,
+        from_seat_rel=from_seat_rel,
+        dora_indicators136=dora_indicators136,
+        round_wind=round_wind,
+        seat_wind=seat_wind,
+        turn=turn,
+        visible34=visible34,
+        has_riichi_threat=has_riichi_threat,
+        score_situation=score_situation,
+        ai_style="balanced",
+        rule_profile=rule_profile,
+    )
+    ai_rec_type = ai_rec["type"] if ai_rec else "skip"
+    ai_rec_consume = set(ai_rec.get("consume_ids", [])) if ai_rec else set()
+
+    # すでに副露に役牌・タンヤオ系があるか判定
+    has_confirmed_yaku = any(
+        m.get("tiles") and m["tiles"][0]["tile34"] in yakuhai_set
+        for m in melds
+    )
+    # ドラ枚数
+    dora_cnt = sum(1 for tid in hand136 if (tid // 4) in dora_t34s or is_aka(tid))
+
+    # 基準となるスルー（門前維持）の評価値
+    skip_score = 0.0
+    if melds_cnt == 0 and base_sh <= 1:
+        skip_score += 85.0  # 門前リーチの価値
+    if has_riichi_threat and base_sh >= 1:
+        skip_score += 110.0  # 他家リーチに対する守備力維持
+    if rule_profile == "top_prize" and melds_cnt == 0:
+        skip_score += 25.0  # トップ取りは門前高打点の価値がやや上昇
+    if ai_rec_type == "skip":
+        skip_score += 95.0
+
+    options: List[Dict[str, Any]] = []
+
+    def _eval_after_meld(consume_ids: List[int], call_type: str, label: str) -> Dict[str, Any]:
+        rem = [tid for tid in hand136 if tid not in set(consume_ids)]
+        rem_c34 = tiles136_to_counts34(rem)
+        # 1枚切った後の最善シャンテンと受け入れを算出
+        best_sh_after = 8
+        best_uk_after = 0
+        for d_tid in rem:
+            d34 = d_tid // 4
+            rem_c34[d34] -= 1
+            sh_a = calculate_shanten(rem_c34, melds_cnt + 1)
+            if sh_a < best_sh_after:
+                best_sh_after = sh_a
+                uk = get_ukeire_for_13_tiles(rem_c34, visible34, melds_count=melds_cnt + 1)
+                best_uk_after = uk["total_count"]
+            elif sh_a == best_sh_after and sh_a <= 2:
+                uk = get_ukeire_for_13_tiles(rem_c34, visible34, melds_count=melds_cnt + 1)
+                if uk["total_count"] > best_uk_after:
+                    best_uk_after = uk["total_count"]
+            rem_c34[d34] += 1
+
+        sh_gain = base_sh - best_sh_after
+        score = -40.0
+        score += sh_gain * 140.0
+        score += min(best_uk_after, 28) * 2.5
+
+        # 役牌ポン・ドラ絡み・既副露ボーナス
+        if call_type == "pon" and t34 in yakuhai_set:
+            score += 175.0
+            if t34 == 27 + (round_wind % 4) and t34 == 27 + (seat_wind % 4):
+                score += 65.0  # ダブ東/ダブ南
+        elif has_confirmed_yaku:
+            score += 70.0
+        elif melds_cnt >= 1:
+            score += 55.0
+
+        # ドラ・赤絡み
+        if t34 in dora_t34s or is_aka(discard_tid) or any(is_aka(cid) for cid in consume_ids):
+            score += 65.0
+        if dora_cnt >= 2 and best_sh_after <= 1:
+            score += 55.0
+
+        # 大明槓は他家へのドラ増加・手牌減少のデメリットを考慮
+        if call_type == "kan":
+            score -= 130.0
+            if has_riichi_threat:
+                score -= 120.0
+            if best_sh_after <= 0:
+                score += 60.0
+
+        # 終盤ケイテン価値
+        if turn >= 12 and best_sh_after == 0:
+            score += 120.0
+
+        # 守備リスク（他家リーチ時に遠い仕掛けは大幅減点）
+        if has_riichi_threat and best_sh_after >= 1:
+            score -= 160.0
+
+        # AI主判定との整合ブースト
+        if ai_rec_type == call_type and (not ai_rec_consume or set(consume_ids) == ai_rec_consume):
+            score = max(score, skip_score + 85.0)
+            score += 45.0
+        elif ai_rec_type == "skip" and score > skip_score - 20.0:
+            score = skip_score - 45.0
+
+        return {
+            "action": call_type,
+            "label": label,
+            "consume_ids": consume_ids,
+            "shanten_after": best_sh_after,
+            "ukeire_after": best_uk_after,
+            "raw_score": round(score, 1),
+        }
+
+    # ポン候補
+    if pending_call.get("can_pon") and pending_call.get("pon_tiles"):
+        pon_ids = [t["id"] for t in pending_call["pon_tiles"]]
+        options.append(_eval_after_meld(pon_ids, "pon", f"ポン（{tile_name}）"))
+
+    # 大明槓候補
+    if pending_call.get("can_kan") and pending_call.get("kan_tiles"):
+        kan_ids = [t["id"] for t in pending_call["kan_tiles"]]
+        options.append(_eval_after_meld(kan_ids, "kan", f"大明槓（{tile_name}）"))
+
+    # チー候補
+    if pending_call.get("can_chi") and pending_call.get("chi_options"):
+        for opt in pending_call["chi_options"]:
+            chi_ids = [t["id"] for t in opt]
+            pair_str = "+".join(t["name"] for t in opt)
+            options.append(_eval_after_meld(chi_ids, "chi", f"チー（{pair_str}）"))
+
+    # スルー候補
+    options.append({
+        "action": "skip",
+        "label": "スルー（鳴かない）",
+        "consume_ids": [],
+        "shanten_after": base_sh,
+        "ukeire_after": None,
+        "raw_score": round(skip_score, 1),
+    })
+
+    # スルー基準のEV差とソフトマックス推奨度(%)
+    probs = _softmax_probs_from_scores([o["raw_score"] for o in options], temperature=120.0)
+    for o, p in zip(options, probs):
+        o["ai_prob"] = p
+        o["ev_diff"] = round(o["raw_score"] - skip_score, 1)
+
+    options.sort(key=lambda x: (-x["ai_prob"], -x["raw_score"]))
+    best = options[0]
+
+    if best["action"] == "skip":
+        summary = (
+            f"【{tile_name}】は **スルー推奨 ({best['ai_prob']}%)**。"
+            f"{'他家リーチ警戒・守備力維持のため' if has_riichi_threat else '門前リーチの打点と守備力を優先するため'}無理に仕掛けない方が有利です。"
+        )
+    else:
+        sh_txt = "聴牌" if best["shanten_after"] <= 0 else f"{best['shanten_after']}向聴"
+        summary = (
+            f"【{tile_name}】は **{best['label']} 推奨 ({best['ai_prob']}%)**。"
+            f"仕掛けることで **{sh_txt}** へ前進し、期待値が +{max(0, int(best['ev_diff']))} 向上します。"
+        )
+
+    return {
+        "kind": "meld",
+        "tile_name": tile_name,
+        "recommended_action": best["action"],
+        "recommended_label": best["label"],
+        "recommended_prob": best["ai_prob"],
+        "summary": summary,
+        "options": options,
+    }
+
+
+def evaluate_self_kan_for_coach(
+    hand136: List[int],
+    melds: List[Dict],
+    self_kan_options: List[Dict[str, Any]],
+    is_riichi: bool,
+    has_riichi_threat: bool,
+    remaining_tiles: int,
+    kan_count: int,
+) -> Optional[Dict[str, Any]]:
+    """
+    リアルタイムAIコーチ向け：暗槓・加槓 vs カンしない（スルー）の評価値を算出する。
+    """
+    if not self_kan_options:
+        return None
+
+    c34 = tiles136_to_counts34(hand136)
+    melds_cnt = len(melds)
+    base_sh = calculate_shanten(c34, melds_cnt)
+    ai_dec = decide_ai_self_kan(
+        hand136=hand136,
+        melds=melds,
+        is_riichi=is_riichi,
+        has_riichi_threat=has_riichi_threat,
+        remaining_tiles=remaining_tiles,
+        kan_count=kan_count,
+        ai_style="balanced",
+    )
+
+    skip_score = 40.0
+    if has_riichi_threat:
+        skip_score += 140.0
+    if remaining_tiles < 12:
+        skip_score += 80.0
+    if is_riichi:
+        skip_score += 95.0
+
+    options: List[Dict[str, Any]] = []
+    for kopt in self_kan_options:
+        ktype = kopt.get("kan_type", "ankan")
+        t34 = int(kopt["tile34"])
+        tname = kopt["tile"]["name"]
+        klabel = "暗槓" if ktype == "ankan" else "加槓"
+
+        score = 0.0
+        if ktype == "ankan":
+            c34[t34] -= 4
+            after_sh = calculate_shanten(c34, melds_cnt + 1)
+            c34[t34] += 4
+            if after_sh <= base_sh:
+                score += 135.0 if base_sh <= 1 else 45.0
+            else:
+                score -= 140.0
+        else:
+            after_sh = base_sh
+            score += 90.0 if base_sh <= 1 else -35.0
+            if has_riichi_threat:
+                score -= 110.0  # 槍槓・新ドラ増リスク
+
+        if has_riichi_threat:
+            score -= 130.0
+        if remaining_tiles < 8:
+            score -= 120.0
+        if ai_dec and ai_dec.get("tile34") == t34 and ai_dec.get("kan_type") == ktype:
+            score = max(score, skip_score + 80.0)
+
+        options.append({
+            "action": "self_kan",
+            "kan_type": ktype,
+            "tile34": t34,
+            "label": f"{klabel}（{tname}）",
+            "shanten_after": after_sh,
+            "raw_score": round(score, 1),
+        })
+
+    options.append({
+        "action": "skip",
+        "label": "カンしない（維持）",
+        "shanten_after": base_sh,
+        "raw_score": round(skip_score, 1),
+    })
+
+    probs = _softmax_probs_from_scores([o["raw_score"] for o in options], temperature=115.0)
+    for o, p in zip(options, probs):
+        o["ai_prob"] = p
+        o["ev_diff"] = round(o["raw_score"] - skip_score, 1)
+
+    options.sort(key=lambda x: (-x["ai_prob"], -x["raw_score"]))
+    best = options[0]
+
+    if best["action"] == "skip":
+        reason = "他家リーチへの新ドラ献上・槍槓リスクや手牌バランスを考慮し、カンせずに進行するのが無難です。"
+    else:
+        reason = "シャンテンを崩さずに符アップ・新ドラ・嶺上ツモの恩恵が狙えるためカンが有力です。"
+
+    return {
+        "kind": "self_kan",
+        "tile_name": self_kan_options[0]["tile"]["name"],
+        "recommended_action": best["action"],
+        "recommended_label": best["label"],
+        "recommended_prob": best["ai_prob"],
+        "summary": f"**{best['label']} 推奨 ({best['ai_prob']}%)**。{reason}",
+        "options": options,
+    }

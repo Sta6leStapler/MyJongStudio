@@ -11,7 +11,7 @@
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <link rel="apple-touch-icon" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=20261216i" />
+  <link rel="stylesheet" href="./styles.css?v=20261216j" />
 </head>
 <body>
   <!-- アプリ内アップデート通知バナー（GitHub Pages / PWA用） -->
@@ -294,6 +294,31 @@
               <button id="btn-open-paifu-modal" class="btn btn-outline">📼 牌譜検討・AI出力</button>
               <button id="btn-bookmark-match" class="btn btn-outline">⭐ 現局面をブックマーク</button>
             </div>
+            <div class="ai-lineup-controls" id="ai-lineup-controls">
+              <span class="ai-lineup-title">🤖 対戦AI:</span>
+              <label class="ai-seat-select-label">下家:
+                <select id="select-ai-seat-1" class="select-input ai-seat-select">
+                  <option value="speed_furo">颯 (速攻・副露)</option>
+                  <option value="balanced">凛 (バランス)</option>
+                  <option value="value_menzen">巌 (門前・高打点)</option>
+                </select>
+              </label>
+              <label class="ai-seat-select-label">対家:
+                <select id="select-ai-seat-2" class="select-input ai-seat-select">
+                  <option value="speed_furo">颯 (速攻・副露)</option>
+                  <option value="balanced">凛 (バランス)</option>
+                  <option value="value_menzen">巌 (門前・高打点)</option>
+                </select>
+              </label>
+              <label class="ai-seat-select-label">上家:
+                <select id="select-ai-seat-3" class="select-input ai-seat-select">
+                  <option value="speed_furo">颯 (速攻・副露)</option>
+                  <option value="balanced">凛 (バランス)</option>
+                  <option value="value_menzen">巌 (門前・高打点)</option>
+                </select>
+              </label>
+              <button type="button" id="btn-shuffle-ai-opponents" class="btn btn-outline btn-xs" title="3種類のAIをランダムに席替えします">🎲 ランダム配置</button>
+            </div>
             <div class="toolbar-right" style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
               <label style="font-size:0.82rem; color:#cbd5e1; display:flex; align-items:center; gap:6px;">
                 ⏱️ AI打牌速度:
@@ -322,7 +347,7 @@
             <div id="board-event-callout" class="board-event-callout hidden"></div>
             <!-- 1. 対家 (seat 2 / 上側: 180度回転の手牌＆副露) -->
             <div class="seat-edge seat-top" id="seat-2">
-              <div class="player-header">
+              <div class="player-header player-header-clickable" data-seat="2" title="タップでプレイヤー詳細を表示">
                 <span class="wind-badge" id="p2-wind">西</span>
                 <span class="player-name" id="p2-name">AI 雀神・凛 (対家)</span>
                 <span class="player-score" id="p2-score">25,000</span>
@@ -339,7 +364,7 @@
             <div class="table-middle-zone">
               <!-- 上家 (seat 3 / 左側: 右90度回転の手牌＆副露) -->
               <div class="seat-edge seat-left" id="seat-3">
-                <div class="player-header vertical-header">
+                <div class="player-header vertical-header player-header-clickable" data-seat="3" title="タップでプレイヤー詳細を表示">
                   <span class="wind-badge" id="p3-wind">北</span>
                   <span class="player-name" id="p3-name">AI 雀神・巌 (上家)</span>
                   <span class="player-score" id="p3-score">25,000</span>
@@ -410,7 +435,7 @@
                     <div class="ai-melds-row" id="p1-melds"></div>
                   </div>
                 </div>
-                <div class="player-header vertical-header">
+                <div class="player-header vertical-header player-header-clickable" data-seat="1" title="タップでプレイヤー詳細を表示">
                   <span class="wind-badge" id="p1-wind">南</span>
                   <span class="player-name" id="p1-name">AI 雀神・颯 (下家)</span>
                   <span class="player-score" id="p1-score">25,000</span>
@@ -434,7 +459,7 @@
             <!-- 3. 自家 (seat 0: プレイヤー) -->
             <div class="user-area" id="seat-0">
               <div class="user-status-bar">
-                <div class="player-header">
+                <div class="player-header player-header-clickable" data-seat="0" title="タップでプレイヤー詳細を表示">
                   <span class="wind-badge dealer" id="p0-wind">東</span>
                   <span class="player-name" id="p0-name">あなた</span>
                   <span class="player-score" id="p0-score">25,000</span>
@@ -478,6 +503,7 @@
             <div id="coach-commentary" class="ai-commentary-box">
               対局を開始しています...
             </div>
+            <div id="coach-call-box" class="coach-call-box hidden"></div>
             <div id="coach-riichi-box" class="riichi-advice-box hidden"></div>
 
             <!-- 6大悩みポイント別・重点戦術アドバイス -->
@@ -1029,10 +1055,23 @@
     </div>
   </div>
 
-  <script src="./api_client.js?v=20261216i"></script>
-  <script src="./sound_engine.js?v=20261216i"></script>
-  <script src="./app.js?v=20261216i"></script>
-  <script src="./riichi_reading.js?v=20261216i"></script>
+  <!-- ==================== プレイヤー詳細ポップアップ（名前タップで全情報を表示） ==================== -->
+  <div id="player-info-backdrop" class="player-info-backdrop hidden"></div>
+  <div id="player-info-popup" class="player-info-popup hidden" role="dialog" aria-modal="true">
+    <div class="player-info-header">
+      <div style="display:flex; align-items:center; gap:8px; min-width:0;">
+        <span class="wind-badge" id="pip-wind">東</span>
+        <strong id="pip-name" class="pip-name">プレイヤー名</strong>
+      </div>
+      <button type="button" id="btn-close-player-info" class="btn btn-outline btn-xs">✕ 閉じる</button>
+    </div>
+    <div id="pip-body" class="player-info-body"></div>
+  </div>
+
+  <script src="./api_client.js?v=20261216j"></script>
+  <script src="./sound_engine.js?v=20261216j"></script>
+  <script src="./app.js?v=20261216j"></script>
+  <script src="./riichi_reading.js?v=20261216j"></script>
 </body>
 </html>
 

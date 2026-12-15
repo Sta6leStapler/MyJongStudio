@@ -1215,6 +1215,32 @@ function renderAiHandAndMelds(seatIdx, playerObj, activeEv, isRoundEnd, maxMeldI
 }
 
 function buildCallActionButtons(data, containerEl, isCallReady = false) {
+  const showCoachEval = state.coachEnabled && !state.blindMode && Boolean(data.call_coach_analysis);
+  const callEval = showCoachEval ? data.call_coach_analysis : null;
+
+  const findEvalFor = (action, consumeIds = null, tile34 = null) => {
+    if (!callEval || !callEval.options) return null;
+    if (action === "self_kan") {
+      return callEval.options.find((o) => o.action === "self_kan" && o.tile34 === tile34) || null;
+    }
+    if (action === "chi" && consumeIds) {
+      const targetKey = [...consumeIds].sort((a, b) => a - b).join(",");
+      return (
+        callEval.options.find(
+          (o) =>
+            o.action === "chi" &&
+            [...(o.consume_ids || [])].sort((a, b) => a - b).join(",") === targetKey
+        ) || null
+      );
+    }
+    return callEval.options.find((o) => o.action === action) || null;
+  };
+
+  const fmtEvalTag = (evObj) => {
+    if (!evObj || typeof evObj.ai_prob !== "number") return "";
+    return ` [${Math.round(evObj.ai_prob)}%]`;
+  };
+
   if (data.phase === "wait_user_discard" && !state.isAnimating) {
     if (data.can_tsumo) {
       const btnTsumo = document.createElement("button");
@@ -1228,6 +1254,7 @@ function buildCallActionButtons(data, containerEl, isCallReady = false) {
       btnRiichi.className = state.riichiArmed ? "btn btn-danger" : "btn btn-warning";
       btnRiichi.textContent = state.riichiArmed ? "⚡ リーチ宣言中（切る牌を選択）" : "⚡ リーチ";
       btnRiichi.onclick = () => {
+        playSFX("uiClick");
         state.riichiArmed = !state.riichiArmed;
         renderMatchView();
       };
@@ -1238,7 +1265,8 @@ function buildCallActionButtons(data, containerEl, isCallReady = false) {
         const btnKan = document.createElement("button");
         btnKan.className = "btn btn-call-kan";
         const kLabel = kOpt.kan_type === "ankan" ? "暗槓" : "加槓";
-        btnKan.textContent = `🔥 カン [${kLabel}: ${kOpt.tile.name}]`;
+        const kEval = findEvalFor("self_kan", null, kOpt.tile34);
+        btnKan.textContent = `🔥 カン [${kLabel}: ${kOpt.tile.name}]${fmtEvalTag(kEval)}`;
         btnKan.onmouseenter = () => setHoverCallFocus(kOpt.highlight_ids || []);
         btnKan.onmouseleave = () => setHoverCallFocus(null);
         btnKan.onclick = () => sendUserSelfKan(kOpt.tile34);
@@ -1256,9 +1284,10 @@ function buildCallActionButtons(data, containerEl, isCallReady = false) {
     }
     if (call.can_pon) {
       const ponIds = call.pon_tiles.map((t) => t.id);
+      const ponEval = findEvalFor("pon");
       const btnPon = document.createElement("button");
       btnPon.className = "btn btn-call-pon";
-      btnPon.textContent = `📣 ポン（${call.discard_tile.name}）`;
+      btnPon.textContent = `📣 ポン（${call.discard_tile.name}）${fmtEvalTag(ponEval)}`;
       btnPon.onmouseenter = () => setHoverCallFocus(ponIds);
       btnPon.onmouseleave = () => setHoverCallFocus(null);
       btnPon.onclick = () => sendUserCall("pon", ponIds);
@@ -1266,9 +1295,10 @@ function buildCallActionButtons(data, containerEl, isCallReady = false) {
     }
     if (call.can_kan) {
       const kanIds = call.kan_tiles.map((t) => t.id);
+      const kanEval = findEvalFor("kan");
       const btnKan = document.createElement("button");
       btnKan.className = "btn btn-call-kan";
-      btnKan.textContent = `🔥 カン（${call.discard_tile.name}）`;
+      btnKan.textContent = `🔥 カン（${call.discard_tile.name}）${fmtEvalTag(kanEval)}`;
       btnKan.onmouseenter = () => setHoverCallFocus(kanIds);
       btnKan.onmouseleave = () => setHoverCallFocus(null);
       btnKan.onclick = () => sendUserCall("kan", kanIds);
@@ -1277,22 +1307,132 @@ function buildCallActionButtons(data, containerEl, isCallReady = false) {
     if (call.can_chi && call.chi_options) {
       call.chi_options.forEach((opt) => {
         const chiIds = opt.map((t) => t.id);
+        const chiEval = findEvalFor("chi", chiIds);
         const label = opt.map((t) => t.name).join("・");
         const btnChi = document.createElement("button");
         btnChi.className = "btn btn-call-chi";
-        btnChi.textContent = `📣 チー（${label} ＋ ${call.discard_tile.name}）`;
+        btnChi.textContent = `📣 チー（${label}）${fmtEvalTag(chiEval)}`;
         btnChi.onmouseenter = () => setHoverCallFocus(chiIds);
         btnChi.onmouseleave = () => setHoverCallFocus(null);
         btnChi.onclick = () => sendUserCall("chi", chiIds);
         containerEl.appendChild(btnChi);
       });
     }
+    const skipEval = findEvalFor("skip");
     const btnSkip = document.createElement("button");
     btnSkip.className = "btn btn-outline";
-    btnSkip.textContent = "⏩ スルー（鳴かない）";
+    btnSkip.textContent = `⏩ スルー${fmtEvalTag(skipEval)}`;
     btnSkip.onclick = () => sendUserCall("skip");
     containerEl.appendChild(btnSkip);
   }
+}
+
+async function updateAiOpponents(mode = null, styles = null) {
+  try {
+    const res = await fetch("/api/game/opponents", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode, styles }),
+    });
+    if (!res.ok) return;
+    const updated = await res.json();
+    updated.step_events = [];
+    state.matchData = updated;
+    playSFX("uiClick");
+    renderMatchView(null);
+  } catch (_) {}
+}
+
+function closePlayerInfoPopup() {
+  const pop = document.getElementById("player-info-popup");
+  const bg = document.getElementById("player-info-backdrop");
+  if (pop) pop.classList.add("hidden");
+  if (bg) bg.classList.add("hidden");
+}
+
+function openPlayerInfoPopup(seatIdx) {
+  const data = state.matchData;
+  if (!data || !data.players || !data.players[seatIdx]) return;
+  const p = data.players[seatIdx];
+  const pop = document.getElementById("player-info-popup");
+  const bg = document.getElementById("player-info-backdrop");
+  const windEl = document.getElementById("pip-wind");
+  const nameEl = document.getElementById("pip-name");
+  const bodyEl = document.getElementById("pip-body");
+  if (!pop || !bg || !bodyEl) return;
+
+  playSFX("uiClick");
+  windEl.textContent = p.seat_wind_name;
+  windEl.className = "wind-badge" + (p.is_dealer ? " dealer" : "");
+  nameEl.textContent = p.name;
+
+  // 順位と自家との点差を算出
+  const ranked = [...data.players].sort((a, b) => b.score - a.score);
+  const rank = ranked.findIndex((x) => x.seat === p.seat) + 1;
+  const userScore = data.players[0] ? data.players[0].score : 25000;
+  const diff = p.score - userScore;
+  const diffStr = p.seat === 0 ? "（自家）" : diff >= 0 ? `（あなたと +${diff.toLocaleString()}点）` : `（あなたと ${diff.toLocaleString()}点）`;
+
+  const toastData = state.lastSeatToasts[seatIdx];
+  let latestStr = "なし";
+  if (toastData) {
+    if (toastData.isMeld) {
+      const mJa = { pon: "ポン", chi: "チー", daiminkan: "大明槓", ankan: "暗槓", kakan: "加槓" }[toastData.meldType] || "鳴き";
+      latestStr = `📣 ${mJa}（${toastData.tileName}）`;
+    } else if (toastData.isRiichi) {
+      latestStr = `⚡ リーチ宣言（打 ${toastData.tileName}）`;
+    } else {
+      latestStr = `${toastData.isTsumogiri ? "⏩ ツモ切り" : "🔥 手出し"}（${toastData.tileName}）`;
+    }
+  }
+
+  const riichiText = p.is_riichi
+    ? `⚡ 立直宣言中${p.riichi_turn >= 0 ? `（${p.riichi_turn + 1}巡目）` : ""}`
+    : "未立直";
+
+  bodyEl.innerHTML = `
+    <div class="pip-row">
+      <span class="pip-label">点数 / 順位</span>
+      <span class="pip-val"><strong>${p.score.toLocaleString()}点</strong>（現在 ${rank}位） <small style="color:#94a3b8;">${diffStr}</small></span>
+    </div>
+    <div class="pip-row">
+      <span class="pip-label">自風 / 親番</span>
+      <span class="pip-val">${p.seat_wind_name}家${p.is_dealer ? "（親）" : "（子）"}</span>
+    </div>
+    <div class="pip-row">
+      <span class="pip-label">雀風タイプ</span>
+      <span class="pip-val"><span class="tag-badge" style="color:#fde68a;">${p.ai_style_label || "プレイヤー"}</span></span>
+    </div>
+    ${p.ai_style_desc ? `<div class="pip-desc">${p.ai_style_desc}</div>` : ""}
+    <div class="pip-row">
+      <span class="pip-label">立直状態</span>
+      <span class="pip-val">${riichiText}</span>
+    </div>
+    <div class="pip-row">
+      <span class="pip-label">直近アクション</span>
+      <span class="pip-val">${latestStr}（捨て牌 ${(p.discards || []).length}枚）</span>
+    </div>
+    <div class="pip-melds-section">
+      <div class="pip-label" style="margin-bottom:4px;">副露（鳴き牌）: ${(p.melds || []).length}組</div>
+      <div id="pip-melds-container" class="pip-melds-list"></div>
+    </div>`;
+
+  const meldsWrap = bodyEl.querySelector("#pip-melds-container");
+  if (!p.melds || p.melds.length === 0) {
+    meldsWrap.innerHTML = `<span style="color:#94a3b8; font-size:0.78rem;">門前（鳴きなし）</span>`;
+  } else {
+    p.melds.forEach((m) => {
+      const grp = document.createElement("div");
+      grp.className = "meld-group";
+      (m.tiles || []).forEach((t) => {
+        grp.appendChild(createTileElement(t, { small: true }));
+      });
+      meldsWrap.appendChild(grp);
+    });
+  }
+
+  bg.classList.remove("hidden");
+  pop.classList.remove("hidden");
 }
 
 function renderMatchView(animStepIdx = null) {
@@ -1336,6 +1476,15 @@ function renderMatchView(animStepIdx = null) {
   const windSelEl = document.getElementById("select-starting-wind");
   if (windSelEl && document.activeElement !== windSelEl && data.starting_wind) {
     windSelEl.value = data.starting_wind;
+  }
+  if (data.seat_ai_styles) {
+    [1, 2, 3].forEach((seat) => {
+      const sel = document.getElementById(`select-ai-seat-${seat}`);
+      const val = data.seat_ai_styles[String(seat)];
+      if (sel && document.activeElement !== sel && val) {
+        sel.value = val;
+      }
+    });
   }
 
   document.getElementById("match-round-label").textContent = data.round_label;
@@ -1667,6 +1816,7 @@ function renderMatchView(animStepIdx = null) {
 
   // リアルタイムAIコーチサイドバー＆6大悩みポイント別アドバイス描画
   const commBox = document.getElementById("coach-commentary");
+  const callCoachBox = document.getElementById("coach-call-box");
   const riichiBox = document.getElementById("coach-riichi-box");
   const focusContainer = document.getElementById("coach-focus-advices");
   const tbody = document.querySelector("#match-candidates-table tbody");
@@ -1674,48 +1824,85 @@ function renderMatchView(animStepIdx = null) {
 
   if (state.blindMode && data.phase !== "round_end") {
     commBox.innerHTML = "🎯 <strong>ブラインド実力計測モード稼働中！</strong><br>対局中はAIのヒント・一致率を完全に非表示にしています。局終了後にNAGA風の悪手トップ3分析と原因診断が表示され、統合カルテに自動保存されます。";
+    if (callCoachBox) callCoachBox.classList.add("hidden");
     riichiBox.classList.add("hidden");
     if (focusContainer) focusContainer.innerHTML = "";
   } else if (!state.coachEnabled) {
     commBox.innerHTML = "🔒 <strong>AIリアルタイムコーチは現在OFFです。</strong><br>自力で打牌を選択して対局を進めましょう（局終了後にAI一致率と振り返りが表示されます）。";
+    if (callCoachBox) callCoachBox.classList.add("hidden");
     riichiBox.classList.add("hidden");
     if (focusContainer) focusContainer.innerHTML = "";
-  } else if (coach) {
-    commBox.innerHTML = formatMarkdownBold(coach.commentary);
-    renderFocusAdvices(coach.focus_advices || [], "coach-focus-advices");
-
-    if (coach.riichi_advice) {
-      riichiBox.classList.remove("hidden");
-      riichiBox.innerHTML = `⚡ <strong>リーチ判断AI推奨:</strong> リーチ ${coach.riichi_advice.riichi_prob}% / ダマ ${coach.riichi_advice.dama_prob}%<br>${coach.riichi_advice.reason}`;
-    } else {
-      riichiBox.classList.add("hidden");
+  } else {
+    // チー・ポン・カン・暗槓/加槓のリアルタイムAI評価値パネル
+    const callEval = !state.isAnimating ? data.call_coach_analysis : null;
+    if (callCoachBox) {
+      if (callEval && callEval.options && callEval.options.length > 0) {
+        const rowsHtml = callEval.options
+          .map((opt, idx) => {
+            const evSign = opt.ev_diff > 0 ? `+${opt.ev_diff}` : `${opt.ev_diff}`;
+            const isTop = idx === 0;
+            return `
+              <div class="coach-call-row ${isTop ? "top-choice" : ""}">
+                <span class="coach-call-label">${isTop ? "★ " : ""}${opt.label}</span>
+                <div class="prob-bar-inline" style="flex:1; max-width:140px;">
+                  <div class="prob-bar-track"><div class="prob-bar-fill" style="width:${Math.min(100, opt.ai_prob)}%"></div></div>
+                  <span><strong>${opt.ai_prob}%</strong></span>
+                </div>
+                <span class="coach-call-ev">EV ${evSign}</span>
+              </div>`;
+          })
+          .join("");
+        callCoachBox.innerHTML = `
+          <div class="coach-call-title">📣 ${callEval.kind === "self_kan" ? "カン判断 AI評価値" : "鳴き（チー・ポン・カン）AI評価値"}</div>
+          <div class="coach-call-summary">${formatMarkdownBold(callEval.summary)}</div>
+          <div class="coach-call-list">${rowsHtml}</div>`;
+        callCoachBox.classList.remove("hidden");
+      } else {
+        callCoachBox.classList.add("hidden");
+      }
     }
 
-    (coach.candidates || []).slice(0, 8).forEach((c) => {
-      const tr = document.createElement("tr");
-      if (c.rank === 1) tr.className = "row-best";
-      const tagsHtml = (c.tags || []).map((tg) => `<span class="tag-badge">${tg}</span>`).join("");
-      tr.innerHTML = `
-        <td><strong>${c.tile.name}</strong></td>
-        <td>
-          <div class="prob-bar-inline">
-            <div class="prob-bar-track"><div class="prob-bar-fill" style="width:${Math.min(100, c.ai_prob)}%"></div></div>
-            <span>${c.ai_prob}%</span>
-          </div>
-          <div>${tagsHtml}</div>
-        </td>
-        <td>${c.shanten_after === 0 ? "聴牌" : c.shanten_after + "向聴"}</td>
-        <td>${c.ukeire_types}種${c.ukeire_count}枚</td>
-        <td>${c.shanten_after <= 1 ? c.good_shape_rate + "%" : "-"}</td>
-        <td title="${c.safety.detail_reason || ""}">${c.safety.danger_pct}% <span class="tag-badge">${c.safety.safety_tag}</span></td>`;
-      tbody.appendChild(tr);
-    });
+    if (coach) {
+      commBox.innerHTML = formatMarkdownBold(coach.commentary);
+      renderFocusAdvices(coach.focus_advices || [], "coach-focus-advices");
+
+      if (coach.riichi_advice) {
+        riichiBox.classList.remove("hidden");
+        riichiBox.innerHTML = `⚡ <strong>リーチ判断AI推奨:</strong> リーチ ${coach.riichi_advice.riichi_prob}% / ダマ ${coach.riichi_advice.dama_prob}%<br>${coach.riichi_advice.reason}`;
+      } else {
+        riichiBox.classList.add("hidden");
+      }
+
+      (coach.candidates || []).slice(0, 8).forEach((c) => {
+        const tr = document.createElement("tr");
+        if (c.rank === 1) tr.className = "row-best";
+        const tagsHtml = (c.tags || []).map((tg) => `<span class="tag-badge">${tg}</span>`).join("");
+        tr.innerHTML = `
+          <td><strong>${c.tile.name}</strong></td>
+          <td>
+            <div class="prob-bar-inline">
+              <div class="prob-bar-track"><div class="prob-bar-fill" style="width:${Math.min(100, c.ai_prob)}%"></div></div>
+              <span>${c.ai_prob}%</span>
+            </div>
+            <div>${tagsHtml}</div>
+          </td>
+          <td>${c.shanten_after === 0 ? "聴牌" : c.shanten_after + "向聴"}</td>
+          <td>${c.ukeire_types}種${c.ukeire_count}枚</td>
+          <td>${c.shanten_after <= 1 ? c.good_shape_rate + "%" : "-"}</td>
+          <td title="${c.safety.detail_reason || ""}">${c.safety.danger_pct}% <span class="tag-badge">${c.safety.safety_tag}</span></td>`;
+        tbody.appendChild(tr);
+      });
+    }
   }
 
   const mobileTip = document.getElementById("mobile-coach-mini-tip");
   if (mobileTip) {
+    const callEval = !state.isAnimating ? data.call_coach_analysis : null;
     if (state.blindMode && data.phase !== "round_end") {
       mobileTip.textContent = "🎯 ブラインド計測中";
+      mobileTip.classList.remove("hidden");
+    } else if (state.coachEnabled && callEval) {
+      mobileTip.textContent = `🤖 ${callEval.kind === "self_kan" ? "カン" : "鳴き"}AI推奨: ${callEval.recommended_label} (${Math.round(callEval.recommended_prob)}%)`;
       mobileTip.classList.remove("hidden");
     } else if (state.coachEnabled && coach && coach.best_choice && coach.best_choice.tile) {
       const bc = coach.best_choice;
@@ -3774,6 +3961,36 @@ window.addEventListener("DOMContentLoaded", () => {
         window.location.reload();
       }
     });
+  }
+
+  // プレイヤー詳細ポップアップ（名前タップで見切れた情報すべてを表示）
+  document.querySelectorAll(".player-header-clickable").forEach((el) => {
+    el.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const s = parseInt(el.dataset.seat, 10);
+      if (!Number.isNaN(s)) openPlayerInfoPopup(s);
+    });
+  });
+  const btnClosePip = document.getElementById("btn-close-player-info");
+  if (btnClosePip) btnClosePip.addEventListener("click", closePlayerInfoPopup);
+  const pipBg = document.getElementById("player-info-backdrop");
+  if (pipBg) pipBg.addEventListener("click", closePlayerInfoPopup);
+
+  // 対戦AI選択＆ランダム配置
+  [1, 2, 3].forEach((seat) => {
+    const sel = document.getElementById(`select-ai-seat-${seat}`);
+    if (sel) {
+      sel.addEventListener("change", () => {
+        const s1 = document.getElementById("select-ai-seat-1")?.value || "balanced";
+        const s2 = document.getElementById("select-ai-seat-2")?.value || "balanced";
+        const s3 = document.getElementById("select-ai-seat-3")?.value || "balanced";
+        updateAiOpponents("custom", [s1, s2, s3]);
+      });
+    }
+  });
+  const btnShuffleAi = document.getElementById("btn-shuffle-ai-opponents");
+  if (btnShuffleAi) {
+    btnShuffleAi.addEventListener("click", () => updateAiOpponents("shuffle", null));
   }
 
   // 雀魂風ワンタップ自動化トグル（自動和了・鳴きなし・自動理牌）

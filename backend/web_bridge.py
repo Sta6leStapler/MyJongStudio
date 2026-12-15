@@ -425,6 +425,11 @@ def _dispatch(
         data = game_session.set_rule_profile(rule_profile=req.get("rule_profile", "last_avoid"))
         return 200, "application/json; charset=utf-8", json.dumps(data, ensure_ascii=False)
 
+    if m == "POST" and path == "/api/game/opponents":
+        req = _parse_json_body(body_text)
+        data = game_session.set_ai_opponents(mode=req.get("mode"), styles=req.get("styles"))
+        return 200, "application/json; charset=utf-8", json.dumps(data, ensure_ascii=False)
+
     if m == "GET" and path == "/api/game/paifu/list":
         saved = list_saved_paifus()
         out = {

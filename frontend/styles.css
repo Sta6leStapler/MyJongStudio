@@ -21,6 +21,11 @@
   padding: 0;
 }
 
+html {
+  overflow-x: hidden;
+  max-width: 100%;
+}
+
 body {
   font-family: "Segoe UI", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Meiryo", sans-serif;
   background-color: var(--bg-dark);
@@ -1266,6 +1271,9 @@ body {
   padding: 7px 11px;
   border-radius: 7px;
   font-size: 0.86rem;
+  max-width: 100%;
+  min-width: 0;
+  text-overflow: ellipsis;
 }
 
 .small-input {
@@ -3572,6 +3580,191 @@ button,
   box-shadow: 0 0 8px rgba(245, 158, 11, 0.42);
 }
 
+/* ==================== AI対戦相手選択・鳴きAI評価ボックス・プレイヤー詳細ポップアップ ==================== */
+.ai-lineup-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  width: 100%;
+  padding-top: 6px;
+  border-top: 1px dashed rgba(255, 255, 255, 0.12);
+}
+
+.ai-lineup-title {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--accent-gold);
+}
+
+.ai-seat-select-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.78rem;
+  color: #cbd5e1;
+}
+
+.ai-seat-select {
+  padding: 3px 6px !important;
+  font-size: 0.76rem !important;
+}
+
+.player-header-clickable {
+  cursor: pointer;
+  border-radius: 6px;
+  transition: background 0.15s ease;
+}
+
+.player-header-clickable:hover,
+.player-header-clickable:active {
+  background: rgba(230, 193, 90, 0.16);
+}
+
+.coach-call-box {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.14), rgba(14, 116, 144, 0.18));
+  border: 1.5px solid rgba(45, 212, 191, 0.55);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+}
+
+.coach-call-title {
+  font-size: 0.84rem;
+  font-weight: 800;
+  color: #5eead4;
+  margin-bottom: 4px;
+}
+
+.coach-call-summary {
+  font-size: 0.8rem;
+  color: #e2e8f0;
+  margin-bottom: 8px;
+  line-height: 1.45;
+}
+
+.coach-call-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.coach-call-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: rgba(0, 0, 0, 0.28);
+  font-size: 0.78rem;
+}
+
+.coach-call-row.top-choice {
+  background: rgba(16, 185, 129, 0.22);
+  border: 1px solid rgba(52, 211, 153, 0.5);
+  color: #ecfdf5;
+}
+
+.coach-call-label {
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.coach-call-ev {
+  font-family: "Consolas", monospace;
+  font-size: 0.74rem;
+  color: #fde68a;
+  white-space: nowrap;
+}
+
+.player-info-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 240;
+  background: rgba(0, 0, 0, 0.62);
+  backdrop-filter: blur(3px);
+}
+
+.player-info-popup {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 245;
+  width: min(380px, calc(100vw - 24px));
+  max-height: 84vh;
+  overflow-y: auto;
+  background: linear-gradient(160deg, #162e26 0%, #0d1a16 100%);
+  border: 1.5px solid var(--accent-gold);
+  border-radius: 14px;
+  padding: 14px 16px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.82);
+}
+
+.player-info-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 10px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid rgba(230, 193, 90, 0.3);
+}
+
+.pip-name {
+  font-size: 0.98rem;
+  color: var(--accent-gold);
+  word-break: break-word;
+}
+
+.player-info-body {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 0.84rem;
+}
+
+.pip-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.pip-label {
+  color: var(--text-muted);
+  font-size: 0.76rem;
+  flex-shrink: 0;
+}
+
+.pip-val {
+  text-align: right;
+  color: var(--text-main);
+}
+
+.pip-desc {
+  background: rgba(0, 0, 0, 0.28);
+  border-left: 3px solid var(--accent-emerald);
+  border-radius: 6px;
+  padding: 6px 9px;
+  font-size: 0.78rem;
+  color: #cbd5e1;
+  line-height: 1.45;
+}
+
+.pip-melds-section {
+  padding-top: 4px;
+}
+
+.pip-melds-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 /* ==================== スマホ向け補助要素（PCでは非表示） ==================== */
 .mobile-match-bar,
 .mobile-only-close {
@@ -4546,7 +4739,41 @@ body.ui-mobile .rr-picker-tile-btn .mj-tile {
   margin: 0 auto;
 }
 
-/* 診断・何切る・牌効率のスマホ圧縮（問題＋手牌を1画面に収めやすく） */
+/* 診断・何切る・牌効率のスマホ圧縮＆はみ出し（表示倍率崩れ・メニュー見切れ）完全防止 */
+body.ui-mobile .drill-layout,
+body.ui-mobile .drill-main,
+body.ui-mobile .drill-toolbar,
+body.ui-mobile .drill-mode-group,
+body.ui-mobile .panel-card,
+body.ui-mobile .nk-opponents-box,
+body.ui-mobile .tab-panel {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+body.ui-mobile .drill-toolbar {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+body.ui-mobile .drill-mode-group {
+  width: 100%;
+  gap: 6px;
+}
+
+body.ui-mobile #select-nk-curated,
+body.ui-mobile .drill-mode-group .select-input {
+  width: 100%;
+  max-width: 100%;
+}
+
+body.ui-mobile .mini-tiles-row {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
 body.ui-mobile .situation-bar {
   padding: 6px 8px;
   gap: 6px 10px;
