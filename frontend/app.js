@@ -117,34 +117,32 @@ function fitMobileMatchBoard() {
   const vh = window.visualViewport ? window.visualViewport.height : window.innerHeight;
   const landscape = isMobileLandscapeActive();
 
-  // 自然サイズ (PC標準の4方向河+中央卓盤 = 522 x 522)
-  const NAT_W = 522;
-  const NAT_H = 522;
-
-  const headerH = document.querySelector(".app-header")?.getBoundingClientRect().height || 0;
-  const mobBarH = document.getElementById("mobile-match-bar")?.getBoundingClientRect().height || 0;
-  const seatTopH = document.getElementById("seat-2")?.getBoundingClientRect().height || 0;
-  const userAreaH = document.getElementById("seat-0")?.getBoundingClientRect().height || 135;
-  const navEl = document.querySelector(".main-nav");
-  const navRect = navEl ? navEl.getBoundingClientRect() : { width: 0, height: 0 };
-
+  // 通知・鳴きボタン・トースト等の増減で絶対に拡大縮小が起きないよう、
+  // 画面サイズと固定レイアウト寸法のみからスケールを一意に算出する
+  let NAT_W;
+  let NAT_H;
   let availW;
   let availH;
 
   if (landscape) {
-    // 横画面: 左ナビレール(navRect.width) と 左右の上家/下家コンパクト席(各約108px) を除いた幅
-    const seatLeftW = document.getElementById("seat-3")?.getBoundingClientRect().width || 108;
-    const seatRightW = document.getElementById("seat-1")?.getBoundingClientRect().width || 108;
-    availW = Math.max(160, vw - navRect.width - seatLeftW - seatRightW - 28);
-    availH = Math.max(140, vh - headerH - mobBarH - seatTopH - userAreaH - 22);
+    // 横画面専用コンパクト4方向アリーナ（上・中・下とも正向き6x3河で縦幅を大幅圧縮し河牌を大きく表示）
+    NAT_W = 488;
+    NAT_H = 290;
+    const navW = 52;
+    const sideSeatsW = 196; // 上家(96px) + 下家(96px) + gap
+    const fixedChromeH = 140; // header(28) + mobBar(24) + seatTop(20) + userArea(58) + padding(10)
+    availW = Math.max(200, vw - navW - sideSeatsW - 22);
+    availH = Math.max(150, vh - fixedChromeH);
   } else {
-    // 縦画面: 上家・下家は上部に横並び配置されるのでその高さを引く
-    const seatLeftH = document.getElementById("seat-3")?.getBoundingClientRect().height || 34;
-    availW = Math.max(200, board.clientWidth - 14);
-    availH = Math.max(170, vh - headerH - mobBarH - seatTopH - seatLeftH - userAreaH - navRect.height - 30);
+    // 縦画面: 本格4方向回転アリーナ (522 x 522)
+    NAT_W = 522;
+    NAT_H = 522;
+    const fixedChromeH = 248; // header(34) + mobBar(30) + seatTop(26) + sideRow(26) + userArea(68) + bottomNav(52) + pad(12)
+    availW = Math.max(220, vw - 22);
+    availH = Math.max(190, vh - fixedChromeH);
   }
 
-  const scale = Math.max(0.28, Math.min(1, availW / NAT_W, availH / NAT_H));
+  const scale = Math.max(0.32, Math.min(1, availW / NAT_W, availH / NAT_H));
   scaler.style.width = `${Math.floor(NAT_W * scale)}px`;
   scaler.style.height = `${Math.floor(NAT_H * scale)}px`;
   arena.style.transform = `scale(${scale.toFixed(4)})`;
@@ -195,7 +193,6 @@ function setMobileSettingsOpen(open) {
   if (!toolbar) return;
   toolbar.classList.toggle("mobile-toolbar-open", Boolean(open));
   if (btn) btn.classList.toggle("active-mob-btn", Boolean(open));
-  scheduleMobileLayoutFit();
 }
 
 function applyUIMode(newMode = null, save = false) {
@@ -1688,7 +1685,6 @@ function renderMatchView(animStepIdx = null) {
   } else {
     resCard.classList.add("hidden");
   }
-  scheduleMobileLayoutFit();
 }
 
 // ==================== 牌譜検討＆外部AI牌譜エクスポートモーダル ====================

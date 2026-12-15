@@ -3712,18 +3712,20 @@ body.ui-mobile .ai-eval-prob {
   font-size: 0.56rem;
 }
 
-/* ==================== スマホ対局画面：1画面収容レイアウト ==================== */
+/* ==================== スマホ対局画面：レイアウト固定・1画面収容 ==================== */
 body.ui-mobile .mobile-match-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 4px;
-  padding: 4px 6px;
+  height: 30px;
+  padding: 2px 6px;
   margin-bottom: 4px;
   background: var(--bg-panel);
   border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 8px;
+  overflow: hidden;
 }
 
 body.ui-mobile .mobile-match-actions {
@@ -3731,7 +3733,7 @@ body.ui-mobile .mobile-match-actions {
   align-items: center;
   gap: 4px;
   flex-wrap: nowrap;
-  overflow-x: auto;
+  flex-shrink: 0;
 }
 
 body.ui-mobile .mobile-match-actions .active-mob-btn {
@@ -3741,31 +3743,39 @@ body.ui-mobile .mobile-match-actions .active-mob-btn {
 }
 
 body.ui-mobile .mobile-coach-mini-tip {
-  font-size: 0.7rem;
+  font-size: 0.66rem;
   font-weight: 700;
   color: #6ee7b7;
   background: rgba(16, 185, 129, 0.14);
   border: 1px solid rgba(16, 185, 129, 0.35);
   border-radius: 999px;
-  padding: 2px 8px;
+  padding: 1px 7px;
   white-space: nowrap;
-  max-width: 100%;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-/* 設定ツールバーはスマホではデフォルト非表示（⚙️設定タップで展開） */
+/* 設定ツールバーはフローティングオーバーレイ表示にして、開閉で盤面が伸縮しないようにする */
 body.ui-mobile .table-toolbar {
   display: none;
-  padding: 8px;
+  padding: 10px;
   gap: 6px;
-  margin-bottom: 6px;
   border-color: var(--border-gold);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+  background: rgba(13, 27, 23, 0.98);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.78);
 }
 
 body.ui-mobile .table-toolbar.mobile-toolbar-open {
   display: flex;
+  position: fixed;
+  top: 40px;
+  left: 6px;
+  right: 6px;
+  z-index: 195;
+  max-height: 76vh;
+  overflow-y: auto;
+  margin-bottom: 0;
 }
 
 body.ui-mobile .toolbar-left,
@@ -3780,6 +3790,31 @@ body.ui-mobile .mahjong-board {
   border-width: 2px;
   border-radius: 10px;
   gap: 4px;
+  overflow: visible;
+}
+
+/* リーチ・ポン・チー・カン通知はすべて盤面上のフローティング表示にしてレイアウト伸縮をゼロにする */
+body.ui-mobile .board-event-callout {
+  min-width: 170px;
+  padding: 8px 16px;
+  border-radius: 10px;
+}
+
+body.ui-mobile .board-event-callout .callout-main-title {
+  font-size: 1.08rem;
+}
+
+body.ui-mobile .call-highlight-banner {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 84px;
+  z-index: 68;
+  pointer-events: none;
+  padding: 4px 10px;
+  font-size: 0.72rem;
+  border-width: 1.5px;
+  background: rgba(24, 18, 8, 0.92);
 }
 
 /* 装飾用の伏せ牌13枚と凡例バーはスマホでは非表示にして卓を広く使う（副露と通知は維持） */
@@ -3789,12 +3824,14 @@ body.ui-mobile .river-legend-bar {
 }
 
 body.ui-mobile .seat-edge {
-  padding: 3px 6px;
+  padding: 2px 6px;
   border-radius: 7px;
+  overflow: hidden;
 }
 
 body.ui-mobile .seat-top {
   max-width: 100%;
+  height: 24px;
   flex-direction: row;
   justify-content: space-between;
   align-items: center;
@@ -3812,37 +3849,48 @@ body.ui-mobile .ai-hand-meld-row.orient-hand-right {
   transform: none;
 }
 
+body.ui-mobile .ai-meld-box .mj-tile.small-tile {
+  width: 16px;
+  height: 22px;
+  border-bottom-width: 1.5px;
+}
+
 body.ui-mobile .player-header {
   gap: 4px;
   flex-wrap: nowrap;
   min-width: 0;
+  align-items: center;
 }
 
 body.ui-mobile .wind-badge {
-  font-size: 0.66rem;
-  padding: 1px 5px;
+  font-size: 0.64rem;
+  padding: 1px 4px;
+  flex-shrink: 0;
 }
 
 body.ui-mobile .player-name {
-  font-size: 0.68rem;
+  font-size: 0.66rem;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 82px;
+  max-width: 72px;
 }
 
 body.ui-mobile .player-score {
-  font-size: 0.74rem;
+  font-size: 0.72rem;
+  flex-shrink: 0;
 }
 
 body.ui-mobile .riichi-pill,
 body.ui-mobile .shanten-badge,
 body.ui-mobile .action-toast {
-  font-size: 0.64rem;
-  padding: 1px 5px;
+  font-size: 0.6rem;
+  padding: 1px 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
-/* 自動スケールされる中央4方向河＋中央情報ボックス（自然サイズ522x522を絶対配置で縮尺） */
+/* 自動スケールされる中央4方向河＋中央情報ボックス */
 body.ui-mobile .center-arena-scaler {
   position: relative;
   overflow: hidden;
@@ -3861,51 +3909,78 @@ body.ui-mobile .center-arena {
   transform-origin: top left;
 }
 
-/* 自家エリアをコンパクト化 */
+/* 自家エリア：高さ固定＆鳴き・立直・ツモボタンは手牌直上にフロート配置（伸縮ゼロ） */
 body.ui-mobile .user-area {
-  padding: 5px 6px;
+  position: relative;
+  padding: 4px 5px;
   border-radius: 9px;
 }
 
 body.ui-mobile .user-status-bar {
-  margin-bottom: 4px;
+  height: 20px;
+  margin-bottom: 2px;
   gap: 4px;
   flex-wrap: nowrap;
-  overflow-x: auto;
+  overflow: hidden;
 }
 
 body.ui-mobile .action-buttons {
-  gap: 4px;
+  position: absolute;
+  right: 4px;
+  bottom: calc(100% + 5px);
+  z-index: 75;
+  display: flex;
+  gap: 5px;
   flex-wrap: nowrap;
-}
-
-body.ui-mobile .action-buttons .btn {
-  min-height: 28px;
-  padding: 3px 8px;
-  font-size: 0.72rem;
-  white-space: nowrap;
-}
-
-body.ui-mobile .user-hand-row {
-  gap: 4px;
-  padding-top: 2px;
-  flex-direction: column;
-  align-items: stretch;
-}
-
-body.ui-mobile .melds-container {
-  gap: 4px;
-  flex-wrap: wrap;
   justify-content: flex-end;
 }
 
+body.ui-mobile .action-buttons .btn {
+  min-height: 30px;
+  padding: 4px 10px;
+  font-size: 0.76rem;
+  white-space: nowrap;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.7);
+}
+
+/* 縦持ち・横持ち共通：手牌13枚+1枚は常に横1列（絶対に2段にしない） */
+body.ui-mobile .user-hand-row {
+  display: flex;
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 4px;
+  padding-top: 1px;
+}
+
+body.ui-mobile .hand-tiles-container {
+  display: flex !important;
+  flex-wrap: nowrap !important;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 1.5px;
+  min-height: 0;
+  width: 100%;
+  flex: 1 1 auto;
+  overflow: visible;
+}
+
+body.ui-mobile .melds-container {
+  gap: 3px;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+  align-items: flex-end;
+}
+
 body.ui-mobile .meld-group {
-  padding: 2px 4px;
+  padding: 2px 3px;
 }
 
 body.ui-mobile .meld-group .mj-tile.small-tile {
-  width: 22px;
-  height: 31px;
+  width: 18px;
+  height: 25px;
+  border-bottom-width: 2px;
 }
 
 /* AIコーチドロワー（スマホでは普段隠して、🤖AI検討タップでオーバーレイ表示） */
@@ -3961,10 +4036,10 @@ body.ui-mobile.ui-mobile-portrait .main-nav {
 }
 
 body.ui-mobile.ui-mobile-portrait .app-main {
-  padding: 5px 5px calc(62px + env(safe-area-inset-bottom, 0px));
+  padding: 5px 4px calc(60px + env(safe-area-inset-bottom, 0px));
 }
 
-/* 縦画面対局: 上家(左)と下家(右)を2列バーにして中央4方向河の上にスッキリ配置 */
+/* 縦画面対局: 上家(左)と下家(右)を固定高さ2列バーにして中央4方向河の上に配置 */
 body.ui-mobile.ui-mobile-portrait .table-middle-zone {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -3972,20 +4047,22 @@ body.ui-mobile.ui-mobile-portrait .table-middle-zone {
   align-items: center;
 }
 
+body.ui-mobile.ui-mobile-portrait .seat-left,
+body.ui-mobile.ui-mobile-portrait .seat-right {
+  min-height: 0;
+  height: 24px;
+  flex-direction: row;
+  justify-content: space-between;
+}
+
 body.ui-mobile.ui-mobile-portrait .seat-left {
   grid-column: 1;
   grid-row: 1;
-  min-height: auto;
-  flex-direction: row;
-  justify-content: space-between;
 }
 
 body.ui-mobile.ui-mobile-portrait .seat-right {
   grid-column: 2;
   grid-row: 1;
-  min-height: auto;
-  flex-direction: row;
-  justify-content: space-between;
 }
 
 body.ui-mobile.ui-mobile-portrait .vertical-header {
@@ -3999,39 +4076,28 @@ body.ui-mobile.ui-mobile-portrait .center-arena-scaler {
   grid-row: 2;
 }
 
-/* 縦画面手牌: 正確な7枚×2段グリッド（どの縦画面幅でも崩れず押しやすい） */
-body.ui-mobile.ui-mobile-portrait .hand-tiles-container {
-  display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  gap: 3px 2px;
-  align-items: end;
-  min-height: 0;
-  width: 100%;
-}
-
+/* 縦画面手牌: 13枚+1枚を横一列（河牌とほぼ同サイズで視認性均一） */
 body.ui-mobile.ui-mobile-portrait .hand-tiles-container .tile-wrapper {
-  width: 100%;
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 30px;
 }
 
 body.ui-mobile.ui-mobile-portrait .hand-tiles-container .tile-wrapper.tsumo-gap {
-  margin-left: 0;
-}
-
-body.ui-mobile.ui-mobile-portrait .hand-tiles-container .tile-wrapper.tsumo-gap .mj-tile {
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.96),
-    0 2px 0 #8d5c14,
-    0 0 0 2px rgba(250, 204, 21, 0.85);
+  margin-left: 5px;
 }
 
 body.ui-mobile.ui-mobile-portrait .hand-tiles-container .mj-tile,
 body.ui-mobile.ui-mobile-portrait .large-hand .mj-tile {
   width: 100%;
-  max-width: 48px;
   height: auto;
-  aspect-ratio: 46 / 62;
-  border-bottom-width: 4px;
-  border-radius: 5px;
+  aspect-ratio: 44 / 62;
+  border-bottom-width: 3px;
+  border-radius: 4px;
+}
+
+body.ui-mobile.ui-mobile-portrait .ai-eval-bar-wrap {
+  height: 18px;
 }
 
 body.ui-mobile.ui-mobile-portrait .coach-sidebar {
@@ -4043,7 +4109,7 @@ body.ui-mobile.ui-mobile-portrait .coach-sidebar {
 }
 
 /* ==================== 横画面スマホ専用 (body.ui-mobile-landscape) ==================== */
-/* 左縦ナビレールにして縦ピクセルを一切消費しない（雀魂風の1画面レイアウト） */
+/* 左縦ナビレールにして縦ピクセルを消費せず、河牌と手牌のサイズを均一化 */
 body.ui-mobile.ui-mobile-landscape .main-nav {
   position: fixed;
   left: 0;
@@ -4064,39 +4130,48 @@ body.ui-mobile.ui-mobile-landscape .main-nav {
 body.ui-mobile.ui-mobile-landscape .app-header {
   margin-left: calc(50px + env(safe-area-inset-left, 0px));
   padding: 2px 8px;
-  min-height: 30px;
+  min-height: 28px;
 }
 
 body.ui-mobile.ui-mobile-landscape .app-main {
   margin-left: calc(50px + env(safe-area-inset-left, 0px));
-  padding: 3px calc(6px + env(safe-area-inset-right, 0px)) 4px 6px;
+  padding: 2px calc(6px + env(safe-area-inset-right, 0px)) 3px 6px;
 }
 
 body.ui-mobile.ui-mobile-landscape .mobile-match-bar {
-  padding: 2px 6px;
-  margin-bottom: 3px;
-  flex-wrap: nowrap;
+  height: 24px;
+  padding: 1px 6px;
+  margin-bottom: 2px;
 }
 
 body.ui-mobile.ui-mobile-landscape .mahjong-board {
   padding: 3px 6px;
-  gap: 3px;
+  gap: 2px;
 }
 
-/* 横画面対局: 3カラム (上家 | 自動スケール4方向河 | 下家) で縦幅を極限節約 */
+body.ui-mobile.ui-mobile-landscape .call-highlight-banner {
+  bottom: 62px;
+}
+
+body.ui-mobile.ui-mobile-landscape .seat-top {
+  height: 20px;
+  padding: 1px 8px;
+}
+
+/* 横画面対局: 3カラム (上家 | 横長4方向河 | 下家) */
 body.ui-mobile.ui-mobile-landscape .table-middle-zone {
   display: grid;
-  grid-template-columns: 102px 1fr 102px !important;
+  grid-template-columns: 96px 1fr 96px !important;
   gap: 4px;
   align-items: center;
 }
 
 body.ui-mobile.ui-mobile-landscape .seat-left,
 body.ui-mobile.ui-mobile-landscape .seat-right {
-  min-height: auto;
+  min-height: 0;
   flex-direction: column;
   justify-content: center;
-  padding: 4px;
+  padding: 4px 3px;
 }
 
 body.ui-mobile.ui-mobile-landscape .vertical-header {
@@ -4104,41 +4179,114 @@ body.ui-mobile.ui-mobile-landscape .vertical-header {
   gap: 2px !important;
 }
 
-body.ui-mobile.ui-mobile-landscape .seat-top {
-  padding: 2px 8px;
+/* 横画面専用・大判正向き4方向アリーナ (488 x 290)：河牌を手牌とほぼ同サイズに拡大 */
+body.ui-mobile.ui-mobile-landscape .center-arena {
+  width: 488px;
+  height: 290px;
+  gap: 2px;
 }
 
-/* 横画面手牌: 14枚を1列フル幅にスッキリ収める */
+body.ui-mobile.ui-mobile-landscape .center-arena-mid {
+  gap: 3px;
+}
+
+body.ui-mobile.ui-mobile-landscape .river-slot-top,
+body.ui-mobile.ui-mobile-landscape .river-slot-bottom,
+body.ui-mobile.ui-mobile-landscape .river-slot-left,
+body.ui-mobile.ui-mobile-landscape .river-slot-right {
+  width: 158px;
+  height: 94px;
+  border-radius: 6px;
+}
+
+body.ui-mobile.ui-mobile-landscape .river-6grid {
+  width: 152px;
+  height: 89px;
+  grid-template-columns: repeat(6, 24px);
+  grid-auto-rows: 29px;
+  gap: 1px 1.5px;
+}
+
+body.ui-mobile.ui-mobile-landscape .river-6grid.orient-top,
+body.ui-mobile.ui-mobile-landscape .river-6grid.orient-left,
+body.ui-mobile.ui-mobile-landscape .river-6grid.orient-right,
+body.ui-mobile.ui-mobile-landscape .river-6grid.orient-bottom {
+  transform: none !important;
+}
+
+body.ui-mobile.ui-mobile-landscape .river-6grid .mj-tile.small-tile {
+  width: 24px;
+  height: 29px;
+  border-bottom-width: 2.5px;
+  border-radius: 4px;
+}
+
+body.ui-mobile.ui-mobile-landscape .river-6grid .mj-tile.riichi-sideways {
+  transform: rotate(90deg) scale(0.86);
+}
+
+body.ui-mobile.ui-mobile-landscape .center-info-box {
+  width: 162px;
+  height: 94px;
+  padding: 4px 6px;
+  border-radius: 10px;
+  border-width: 1.5px;
+}
+
+body.ui-mobile.ui-mobile-landscape .center-info-box .match-mode-pill {
+  font-size: 0.56rem;
+  padding: 1px 4px;
+}
+
+body.ui-mobile.ui-mobile-landscape .center-info-box .round-title {
+  font-size: 0.88rem;
+}
+
+body.ui-mobile.ui-mobile-landscape .center-info-box .center-counters {
+  font-size: 0.62rem;
+  gap: 5px;
+}
+
+body.ui-mobile.ui-mobile-landscape .center-info-box .dora-box {
+  flex-direction: row;
+  justify-content: center;
+  gap: 4px;
+  padding: 2px 0;
+}
+
+body.ui-mobile.ui-mobile-landscape .center-info-box .dora-box .mj-tile.small-tile {
+  width: 17px;
+  height: 23px;
+  border-bottom-width: 2px;
+}
+
+body.ui-mobile.ui-mobile-landscape .center-info-box .dora-names-line {
+  font-size: 0.62rem;
+}
+
+body.ui-mobile.ui-mobile-landscape .center-info-box .turn-status-line {
+  font-size: 0.6rem;
+  padding: 1px 6px;
+}
+
+body.ui-mobile.ui-mobile-landscape .center-info-box .match-ai-rate {
+  font-size: 0.6rem;
+}
+
+/* 横画面手牌: 13枚+1枚を横一列（河牌と近い均一サイズ） */
 body.ui-mobile.ui-mobile-landscape .user-area {
   padding: 3px 6px;
 }
 
 body.ui-mobile.ui-mobile-landscape .user-status-bar {
-  margin-bottom: 2px;
-}
-
-body.ui-mobile.ui-mobile-landscape .user-hand-row {
-  flex-direction: row;
-  align-items: flex-end;
-  justify-content: center;
-  flex-wrap: nowrap;
-  gap: 6px;
-}
-
-body.ui-mobile.ui-mobile-landscape .hand-tiles-container {
-  display: flex;
-  flex-wrap: nowrap;
-  justify-content: center;
-  align-items: flex-end;
-  gap: 2px;
-  min-height: 0;
-  flex: 1 1 auto;
-  overflow-x: visible;
+  height: 18px;
+  margin-bottom: 1px;
 }
 
 body.ui-mobile.ui-mobile-landscape .hand-tiles-container .tile-wrapper {
-  flex: 0 1 42px;
-  min-width: 0;
+  flex: 0 1 28px;
+  min-width: 19px;
+  max-width: 29px;
 }
 
 body.ui-mobile.ui-mobile-landscape .hand-tiles-container .tile-wrapper.tsumo-gap {
@@ -4148,16 +4296,19 @@ body.ui-mobile.ui-mobile-landscape .hand-tiles-container .tile-wrapper.tsumo-gap
 body.ui-mobile.ui-mobile-landscape .hand-tiles-container .mj-tile,
 body.ui-mobile.ui-mobile-landscape .large-hand .mj-tile {
   width: 100%;
-  max-width: 42px;
-  min-width: 24px;
   height: auto;
-  aspect-ratio: 46 / 62;
-  border-bottom-width: 3.5px;
+  aspect-ratio: 44 / 60;
+  border-bottom-width: 3px;
   border-radius: 4px;
 }
 
+body.ui-mobile.ui-mobile-landscape .meld-group .mj-tile.small-tile {
+  width: 21px;
+  height: 28px;
+}
+
 body.ui-mobile.ui-mobile-landscape .ai-eval-bar-wrap {
-  height: 16px;
+  height: 14px;
 }
 
 body.ui-mobile.ui-mobile-landscape .ai-eval-prob {
