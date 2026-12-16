@@ -218,7 +218,26 @@ function fitMobileMatchBoard() {
   const { mode, vw, vh } = getMobileLayoutProfile();
 
   // 通知・鳴きボタン・トースト等の増減で絶対に拡大縮小が起きないよう、
-  // 画面解像度と縦横比（portrait / square / landscape）のみから最適寸法を一意に算出する
+  // 画面解像度・縦横比と手牌コンテナ実幅のみから最適寸法を一意に算出する
+  const handRow = document.querySelector("#seat-0 .user-hand-row");
+  const measuredHandW = handRow ? Math.floor(handRow.clientWidth) : 0;
+
+  // 14枚（13枚+ツモ牌1枚）＋隙間13箇所＋ツモ間隔が左揃え＆一定サイズのまま右側にはみ出さない幅を厳密算出
+  const computeFixedHandMetrics = (fallbackW, maxTileW, ratioH, tsumoGapPx) => {
+    const containerW = measuredHandW >= 200 ? measuredHandW : fallbackW;
+    const handGap = containerW < 368 ? 1 : 2;
+    const totalGaps = 13 * handGap + tsumoGapPx + 2; // +2px安全余白でサブピクセルはみ出しを完全防止
+    const tileW = Math.max(15, Math.min(maxTileW, Math.floor((containerW - totalGaps) / 14)));
+    const tileH = Math.round(tileW * ratioH);
+    document.documentElement.style.setProperty("--m-tile-w", `${tileW}px`);
+    document.documentElement.style.setProperty("--m-tile-h", `${tileH}px`);
+    document.documentElement.style.setProperty("--m-hand-tile-max", `${tileW}px`);
+    document.documentElement.style.setProperty("--m-hand-gap", `${handGap}px`);
+    document.documentElement.style.setProperty("--m-tsumo-gap", `${tsumoGapPx}px`);
+    document.documentElement.style.setProperty("--m-hand-fixed-h", `${tileH + (mode === "landscape" ? 16 : 20)}px`);
+    return { tileW, tileH };
+  };
+
   let NAT_W;
   let NAT_H;
   let availW;
@@ -230,13 +249,7 @@ function fitMobileMatchBoard() {
     const navW = 50;
     const sideW = Math.round(Math.max(82, Math.min(118, vw * 0.125)));
     document.documentElement.style.setProperty("--m-side-seat-w", `${sideW}px`);
-    const availHandW = Math.max(240, vw - navW - 24);
-    const tileW = Math.max(20, Math.min(30, Math.floor((availHandW - 32) / 14)));
-    const tileH = Math.round(tileW * 1.36);
-    document.documentElement.style.setProperty("--m-tile-w", `${tileW}px`);
-    document.documentElement.style.setProperty("--m-tile-h", `${tileH}px`);
-    document.documentElement.style.setProperty("--m-hand-tile-max", `${tileW}px`);
-    document.documentElement.style.setProperty("--m-hand-fixed-h", `${tileH + 16}px`);
+    const { tileH } = computeFixedHandMetrics(Math.max(240, vw - navW - 44), 30, 1.36, 6);
     const estHandH = tileH + 38;
     const fixedChromeH = 28 + 24 + 20 + estHandH + 14;
     availW = Math.max(200, vw - navW - sideW * 2 - 22);
@@ -247,13 +260,7 @@ function fitMobileMatchBoard() {
     NAT_H = 522;
     const sideW = Math.round(Math.max(88, Math.min(130, vw * 0.145)));
     document.documentElement.style.setProperty("--m-side-seat-w", `${sideW}px`);
-    const availHandW = Math.max(260, vw - 24);
-    const tileW = Math.max(22, Math.min(36, Math.floor((availHandW - 30) / 14)));
-    const tileH = Math.round(tileW * 1.4);
-    document.documentElement.style.setProperty("--m-tile-w", `${tileW}px`);
-    document.documentElement.style.setProperty("--m-tile-h", `${tileH}px`);
-    document.documentElement.style.setProperty("--m-hand-tile-max", `${tileW}px`);
-    document.documentElement.style.setProperty("--m-hand-fixed-h", `${tileH + 20}px`);
+    const { tileH } = computeFixedHandMetrics(Math.max(260, vw - 40), 36, 1.4, 6);
     const estHandH = tileH + 44;
     const fixedChromeH = 34 + 30 + 24 + estHandH + 54 + 16;
     availW = Math.max(220, vw - sideW * 2 - 26);
@@ -262,13 +269,7 @@ function fitMobileMatchBoard() {
     // 縦長スマホ (9:16 〜 9:21): 副露を盤面右下に移したため手牌は画面全幅を使用可能
     NAT_W = 522;
     NAT_H = 522;
-    const availHandW = Math.max(260, vw - 22);
-    const tileW = Math.max(19, Math.min(30, Math.floor((availHandW - 26) / 14)));
-    const tileH = Math.round(tileW * 1.4);
-    document.documentElement.style.setProperty("--m-tile-w", `${tileW}px`);
-    document.documentElement.style.setProperty("--m-tile-h", `${tileH}px`);
-    document.documentElement.style.setProperty("--m-hand-tile-max", `${tileW}px`);
-    document.documentElement.style.setProperty("--m-hand-fixed-h", `${tileH + 20}px`);
+    const { tileH } = computeFixedHandMetrics(Math.max(240, vw - 40), 30, 1.4, 5);
     const estHandH = tileH + 44;
     const fixedChromeH = 34 + 30 + 24 + 24 + estHandH + 54 + 16;
     availW = Math.max(220, vw - 20);

@@ -5042,8 +5042,12 @@ body.ui-mobile .center-arena {
 /* 自家エリア：高さ固定＆鳴き・立直・ツモボタンは手牌直上にフロート配置（伸縮ゼロ） */
 body.ui-mobile .user-area {
   position: relative;
-  padding: 4px 5px;
+  padding: 4px 4px;
   border-radius: 9px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
 }
 
 body.ui-mobile .user-status-bar {
@@ -5086,19 +5090,21 @@ body.ui-mobile .action-buttons .btn {
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.7);
 }
 
-/* 縦持ち・横持ち共通：手牌は常に左揃え・固定サイズ1列＆副露は右下固定（枚数増減による拡大・ズレを完全防止） */
+/* 縦持ち・横持ち共通：手牌は常に左揃え・固定サイズ1列＆14枚(13+ツモ)が必ず画面幅内に収まる設計 */
 body.ui-mobile .user-hand-row {
   display: flex;
   flex-direction: row !important;
   flex-wrap: nowrap !important;
   align-items: flex-end;
-  justify-content: space-between;
-  gap: 4px;
+  justify-content: flex-start !important;
+  gap: 0;
   padding-top: 1px;
   min-height: var(--m-hand-fixed-h, 54px);
   width: 100%;
-  overflow-x: hidden;
-  overflow-y: visible;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  overflow: visible;
 }
 
 body.ui-mobile .hand-tiles-container {
@@ -5106,27 +5112,39 @@ body.ui-mobile .hand-tiles-container {
   flex-wrap: nowrap !important;
   align-items: flex-end;
   justify-content: flex-start !important;
-  gap: 1.5px;
+  gap: var(--m-hand-gap, 1px);
   min-height: 0;
   width: 100%;
+  max-width: 100%;
   flex: 1 1 auto;
   min-width: 0;
+  box-sizing: border-box;
   overflow: visible;
 }
 
 body.ui-mobile #match-user-hand {
   min-height: var(--m-hand-fixed-h, 54px);
+  gap: var(--m-hand-gap, 1px) !important;
+  padding: 0;
+  margin: 0;
+  justify-content: flex-start !important;
 }
 
 body.ui-mobile #match-user-hand .tile-wrapper {
-  flex: 0 0 var(--m-tile-w, 22px) !important;
-  width: var(--m-tile-w, 22px) !important;
-  min-width: 0;
+  flex: 0 0 var(--m-tile-w, 21px) !important;
+  width: var(--m-tile-w, 21px) !important;
+  max-width: var(--m-tile-w, 21px) !important;
+  min-width: 0 !important;
+}
+
+body.ui-mobile #match-user-hand .tile-wrapper.tsumo-gap {
+  margin-left: var(--m-tsumo-gap, 5px) !important;
 }
 
 body.ui-mobile #match-user-hand .mj-tile {
-  width: var(--m-tile-w, 22px) !important;
-  height: var(--m-tile-h, 31px) !important;
+  width: var(--m-tile-w, 21px) !important;
+  height: var(--m-tile-h, 29px) !important;
+  box-sizing: border-box;
   border-bottom-width: 3px;
   border-radius: 4px;
 }
