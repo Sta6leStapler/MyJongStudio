@@ -1744,7 +1744,7 @@ function renderMatchView(animStepIdx = null) {
     .join("・");
 
   let latestSeat = activeEv ? activeEv.seat : (state.isAnimating ? -1 : data.last_discard_seat);
-  const isRoundEnd = data.phase === "round_end";
+  const isRoundEnd = !state.isAnimating && data.phase === "round_end";
 
   // 4人のプレイヤー情報・向き別AI手牌＆副露・トースト・4方向河を描画
   data.players.forEach((p, idx) => {
@@ -2008,7 +2008,12 @@ function renderMatchView(animStepIdx = null) {
       onClick: tileClickHandler,
     });
     el.dataset.handTileId = String(tile.id);
-    if ((state.riichiArmed && !allowedRiichiSet.has(tile.id)) || (userIsRiichi && lastDrawnId !== null && tile.id !== lastDrawnId)) {
+    // リーチ中はアニメーション中およびロン待ち中も手牌13枚を暗く維持し、AIがアガリ牌を切る前に暗転解除されてネタバレするのを防止
+    const isRiichiLockedTile =
+      userIsRiichi &&
+      (state.isAnimating || data.phase !== "round_end") &&
+      (state.isAnimating || data.phase !== "wait_user_discard" || tile.id !== lastDrawnId);
+    if ((state.riichiArmed && !allowedRiichiSet.has(tile.id)) || isRiichiLockedTile) {
       el.style.opacity = "0.45";
     }
     if (!state.autoSort && !state.isAnimating) {
@@ -2169,10 +2174,76 @@ function renderMatchView(animStepIdx = null) {
     if (rr.type === "draw") {
       headerHtml = `<h3>🌊 ${rr.round_label || data.round_label} 流局（荒牌平局） - 今局のあなたのAI一致率: ${data.ai_match_rate}%</h3>`;
     } else {
-      const yakuStr = (rr.yaku || []).map((y) => `${y.name}(${y.han}翻)`).join(" ・ ");
+      const winTypeText = rr.type === "tsumo" ? "ツモ和了" : `ロン和了${rr.loser_name ? `（放銃: ${rr.loser_name}）` : ""}`;
+      const rankBadgeHtml = rr.score_rank_label
+        ? `<span class="win-rank-badge ${rr.score_rank_label.includes("役満") ? "is-yakuman" : ""}">${rr.score_rank_label}</span>`
+        : "";
+      const yakuListHtml = (rr.yaku || [])
+        .map((y) => {
+          const isYm = Number(y.han) >= 13;
+          const isUra = y.name_en === "Ura Dora" || y.name === "裏ドラ";
+          const isDora = y.name_en === "Dora" || y.name_en === "Aka Dora" || y.name === "ドラ" || y.name === "赤ドラ";
+          const hanText = isYm ? (Number(y.han) >= 26 ? "W役満" : "役満") : `${y.han}翻`;
+          const cls = isYm ? "yaku-ym" : isUra ? "yaku-ura" : isDora ? "yaku-dora" : "";
+          return `<div class="win-yaku-item ${cls}"><span class="win-yaku-name">${y.name}</span><span class="win-yaku-han">${hanText}</span></div>`;
+        })
+        .join("");
+
+      const doraNames = (rr.dora_tiles || data.dora_tiles || []).map((t) => t.name).join("・");
+      const uraNames = (rr.ura_dora_tiles || []).map((t) => t.name).join("・");
+      const uraHit = (rr.yaku || []).some((y) => y.name_en === "Ura Dora" || y.name === "裏ドラ");
+
+      const pNames = rr.player_names || (data.players || []).map((p) => p.name);
+      const deltasHtml = (rr.score_deltas || [])
+        .map((delta, sIdx) => {
+          if (delta === 0) return "";
+          const sign = delta > 0 ? "+" : "";
+          const nm = (pNames[sIdx] || `席${sIdx}`).split(" ")[0];
+          return `<span class="win-delta-chip ${delta > 0 ? "delta-plus" : "delta-minus"}">${nm} ${sign}${delta.toLocaleString()}</span>`;
+        })
+        .filter(Boolean)
+        .join("");
+
       headerHtml = `
-        <h3>🎊 ${rr.round_label || data.round_label}: ${rr.winner_name} の ${rr.type === "tsumo" ? "ツモ和了" : "ロン和了"}！ (${rr.han}翻${rr.fu}符 ${rr.total_points.toLocaleString()}点)</h3>
-        <p style="margin:6px 0; color:#fde047;">成立役: ${yakuStr}</p>`;
+        <div class="win-result-hero">
+          <div class="win-result-header-row">
+            <h3 class="win-result-title">🎊 ${rr.round_label || data.round_label}：${rr.winner_name} の ${winTypeText}</h3>
+            <div class="win-result-score-pill">
+              ${rankBadgeHtml}
+              <span class="win-han-fu">${rr.han}翻${rr.fu}符</span>
+              <strong class="win-total-pts">${rr.total_points.toLocaleString()}点</strong>
+            </div>
+          </div>
+
+          <div class="win-hand-showcase">
+            <div class="win-showcase-label">和了手牌 ＆ アガリ牌（${rr.type === "tsumo" ? "ツモ" : "ロン"}）</div>
+            <div class="win-hand-tiles-row" id="rr-win-hand-tiles"></div>
+          </div>
+
+          <div class="win-dora-row">
+            <div class="win-dora-group">
+              <span class="win-dora-label">ドラ表示</span>
+              <div class="win-dora-tiles" id="rr-win-dora-tiles"></div>
+              ${doraNames ? `<span class="win-dora-meta">→ ${doraNames}</span>` : ""}
+            </div>
+            <div class="win-dora-group ${uraHit ? "ura-hit-glow" : ""}">
+              <span class="win-dora-label">裏ドラ表示</span>
+              <div class="win-dora-tiles" id="rr-win-ura-tiles"></div>
+              ${
+                rr.winner_is_riichi
+                  ? `<span class="win-dora-meta">→ ${uraNames || "-"}${uraHit ? " ✨乗った!" : ""}</span>`
+                  : `<span class="win-dora-meta muted">（リーチなし）</span>`
+              }
+            </div>
+          </div>
+
+          <div class="win-yaku-section">
+            <div class="win-showcase-label">成立役一覧</div>
+            <div class="win-yaku-grid">${yakuListHtml}</div>
+          </div>
+
+          ${deltasHtml ? `<div class="win-deltas-row">${deltasHtml}</div>` : ""}
+        </div>`;
     }
 
     const allRevs = rr.reviews || [];
@@ -2315,6 +2386,50 @@ function renderMatchView(animStepIdx = null) {
       <div style="margin-top:12px; display:flex; gap:10px; flex-wrap:wrap;">
         ${actionBtnsHtml}
       </div>`;
+
+    // 和了結果の手牌・アガリ牌・副露・ドラ表示牌・裏ドラ表示牌をSVG牌で描画
+    if (rr.type !== "draw") {
+      const winHandRow = document.getElementById("rr-win-hand-tiles");
+      if (winHandRow) {
+        (rr.winner_hand || []).forEach((t) => {
+          winHandRow.appendChild(createTileElement(t, { small: true }));
+        });
+        if (rr.win_tile) {
+          const winSlot = document.createElement("div");
+          winSlot.className = "win-tile-highlight-slot";
+          const winBadge = document.createElement("span");
+          winBadge.className = "win-tile-tag";
+          winBadge.textContent = rr.type === "tsumo" ? "ツモ" : "ロン";
+          winSlot.appendChild(winBadge);
+          winSlot.appendChild(createTileElement(rr.win_tile, { small: true }));
+          winHandRow.appendChild(winSlot);
+        }
+        const wMelds = rr.winner_melds || [];
+        if (wMelds.length > 0) {
+          const meldsWrap = document.createElement("div");
+          meldsWrap.className = "win-res-melds-wrap";
+          wMelds.forEach((m) => {
+            meldsWrap.appendChild(createMeldGroupElement(m, rr.winner_seat || 0, { className: "win-res-meld-group" }));
+          });
+          winHandRow.appendChild(meldsWrap);
+        }
+      }
+
+      const doraRowEl = document.getElementById("rr-win-dora-tiles");
+      if (doraRowEl) {
+        const dInds = rr.dora_indicators || data.dora_indicators || [];
+        dInds.forEach((d) => {
+          doraRowEl.appendChild(createTileElement(d, { small: true }));
+        });
+      }
+
+      const uraRowEl = document.getElementById("rr-win-ura-tiles");
+      if (uraRowEl && rr.winner_is_riichi) {
+        (rr.ura_dora_indicators || []).forEach((u) => {
+          uraRowEl.appendChild(createTileElement(u, { small: true }));
+        });
+      }
+    }
     refreshMistakeBadge();
   } else {
     resCard.classList.add("hidden");

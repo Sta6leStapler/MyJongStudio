@@ -642,12 +642,12 @@ class LocalMatchGame:
             else:
                 all_tiles_for_calc.extend([t["id"] for t in m["tiles"][:3]])
 
-        doras = list(self.dora_indicators) + (self.ura_indicators if self.is_riichi[seat] else [])
         res = evaluate_win_hand(
             tiles136=sorted(all_tiles_for_calc),
             win_tile136=win_tile136,
             melds=melds_obj,
-            dora_indicators136=doras,
+            dora_indicators136=list(self.dora_indicators),
+            ura_dora_indicators136=list(self.ura_indicators) if self.is_riichi[seat] else [],
             is_tsumo=is_tsumo,
             is_riichi=self.is_riichi[seat],
             is_ippatsu=False,
@@ -1795,6 +1795,33 @@ class LocalMatchGame:
                     blind_mode=self.blind_mode,
                 )
 
+        # 和了者の手牌（ツモ時はアガリ牌を除いた3n+1枚に整理し、アガリ牌は別枠表示）
+        winner_hand_closed_ids = list(self.hands[winner_seat])
+        if is_tsumo and win_tile136 in winner_hand_closed_ids:
+            winner_hand_closed_ids.remove(win_tile136)
+        winner_hand_closed_ids.sort()
+        winner_is_riichi = bool(self.is_riichi[winner_seat])
+
+        # 点数ランク表記（満貫・跳満・倍満・三倍満・役満・W役満など）
+        han_val = int(win_res["han"])
+        fu_val = int(win_res["fu"])
+        is_yakuman_win = any(int(y.get("han", 0)) >= 13 for y in (win_res.get("yaku") or []))
+        if is_yakuman_win:
+            ym_mult = max(1, han_val // 13)
+            score_rank_label = "役満" if ym_mult == 1 else ("W役満" if ym_mult == 2 else f"{ym_mult}倍役満")
+        elif han_val >= 13:
+            score_rank_label = "数え役満"
+        elif han_val >= 11:
+            score_rank_label = "三倍満"
+        elif han_val >= 8:
+            score_rank_label = "倍満"
+        elif han_val >= 6:
+            score_rank_label = "跳満"
+        elif han_val >= 5 or (han_val == 4 and fu_val >= 40) or (han_val == 3 and fu_val >= 70):
+            score_rank_label = "満貫"
+        else:
+            score_rank_label = ""
+
         self.round_result = {
             "type": "tsumo" if is_tsumo else "ron",
             "round_label": current_round_label,
@@ -1802,13 +1829,24 @@ class LocalMatchGame:
             "winner_name": self.player_names[winner_seat],
             "loser_seat": loser_seat,
             "loser_name": self.player_names[loser_seat] if loser_seat is not None else None,
+            "winner_is_riichi": winner_is_riichi,
+            "winner_is_dealer": (winner_seat == self.dealer_seat),
             "win_tile": tile136_to_dict(win_tile136),
-            "winner_hand": [tile136_to_dict(t) for t in sorted(self.hands[winner_seat])],
-            "han": win_res["han"],
-            "fu": win_res["fu"],
+            "winner_hand": [tile136_to_dict(t) for t in winner_hand_closed_ids],
+            "winner_melds": list(self.melds[winner_seat]),
+            "dora_indicators": [tile136_to_dict(d) for d in self.dora_indicators],
+            "dora_tiles": [tile34_to_dict(get_dora_tile34(d // 4)) for d in self.dora_indicators],
+            "ura_dora_indicators": [tile136_to_dict(u) for u in self.ura_indicators] if winner_is_riichi else [],
+            "ura_dora_tiles": [tile34_to_dict(get_dora_tile34(u // 4)) for u in self.ura_indicators] if winner_is_riichi else [],
+            "han": han_val,
+            "fu": fu_val,
+            "score_rank_label": score_rank_label,
             "yaku": win_res["yaku"],
             "total_points": total_pts,
+            "points_main": win_res.get("points_main", total_pts),
+            "points_additional": win_res.get("points_additional", 0),
             "score_deltas": score_deltas,
+            "player_names": list(self.player_names),
             "reviews": self.user_turn_reviews,
             "worst_plays": worst_plays,
             "meld_reviews": self.user_meld_reviews,

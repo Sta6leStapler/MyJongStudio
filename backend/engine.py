@@ -435,6 +435,7 @@ def evaluate_win_hand(
     win_tile136: int,
     melds: Optional[List[Meld]] = None,
     dora_indicators136: Optional[List[int]] = None,
+    ura_dora_indicators136: Optional[List[int]] = None,
     is_tsumo: bool = True,
     is_riichi: bool = False,
     is_ippatsu: bool = False,
@@ -447,6 +448,10 @@ def evaluate_win_hand(
     """
     雀魂ルール準拠（赤ドラ・喰いタンあり）＋カスタムダブル役満ルール対応の点数計算
     """
+    omote_inds = list(dora_indicators136 or [])
+    ura_inds = list(ura_dora_indicators136 or []) if is_riichi else []
+    combined_dora_inds = omote_inds + ura_inds
+
     config = HandConfig(
         is_tsumo=is_tsumo,
         is_riichi=is_riichi,
@@ -463,7 +468,7 @@ def evaluate_win_hand(
         tiles=tiles136,
         win_tile=win_tile136,
         melds=melds or [],
-        dora_indicators=dora_indicators136 or [],
+        dora_indicators=combined_dora_inds,
         config=config,
     )
     if res.error:
@@ -479,13 +484,36 @@ def evaluate_win_hand(
         }
 
     is_dealer = (player_wind == 0)
+    is_open_hand = any(getattr(m, "opened", True) for m in (melds or []))
     has_yakuman = any(getattr(y, "is_yakuman", False) for y in (res.yaku or []))
+
+    # 表ドラ・裏ドラの正確な翻数を個別カウント（ドラ表示と裏ドラ表示を明確に分離）
+    omote_dora34s = [get_dora_tile34(ind // 4) for ind in omote_inds]
+    ura_dora34s = [get_dora_tile34(ind // 4) for ind in ura_inds]
+    omote_dora_han = sum(omote_dora34s.count(t // 4) for t in tiles136)
+    ura_dora_han = sum(ura_dora34s.count(t // 4) for t in tiles136) if is_riichi else 0
 
     yaku_ja = []
     if res.yaku:
         for y in res.yaku:
             name_en = y.name
-            y_han = y.han_closed if not melds else (y.han_open or y.han_closed)
+            y_han = y.han_closed if not is_open_hand else (y.han_open or y.han_closed)
+
+            # ライブラリが表ドラ＋裏ドラを合算した "Dora" を表ドラ・裏ドラへ分離表示
+            if name_en == "Dora" and not has_yakuman and (omote_dora_han > 0 or ura_dora_han > 0):
+                if omote_dora_han > 0:
+                    yaku_ja.append({
+                        "name": "ドラ",
+                        "name_en": "Dora",
+                        "han": omote_dora_han,
+                    })
+                if ura_dora_han > 0:
+                    yaku_ja.append({
+                        "name": "裏ドラ",
+                        "name_en": "Ura Dora",
+                        "han": ura_dora_han,
+                    })
+                continue
 
             # 国士無双十三面待ち・純正九蓮宝燈・四暗刻単騎・大四喜のダブル役満ルール反映
             if name_en in ("Kokushi Musou", "Kokushi Musou Juusanmen Matchi"):
