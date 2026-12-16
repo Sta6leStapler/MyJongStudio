@@ -122,6 +122,126 @@ class LocalMatchGame:
             meta = AI_CHARACTER_CATALOG.get(st_key, AI_CHARACTER_CATALOG["balanced"])
             self.player_names.append(f"{meta['name']} ({SEAT_POS_LABELS[seat]})")
 
+    def export_snapshot(self) -> Dict[str, Any]:
+        """対局中の完全な状態をJSONシリアライズ可能な辞書としてエクスポートする（誤リロード復旧用）"""
+        return {
+            "version": 1,
+            "match_mode": self.match_mode,
+            "rule_profile": self.rule_profile,
+            "starting_wind_setting": self.starting_wind_setting,
+            "initial_dealer_seat": self.initial_dealer_seat,
+            "kyoku_index": self.kyoku_index,
+            "round_wind": self.round_wind,
+            "dealer_seat": self.dealer_seat,
+            "honba": self.honba,
+            "riichi_sticks": self.riichi_sticks,
+            "scores": list(self.scores),
+            "seat_ai_styles": {str(k): v for k, v in self.seat_ai_styles.items()},
+            "player_names": list(self.player_names),
+            "blind_mode": self.blind_mode,
+            "yakuman_mode": self.yakuman_mode,
+            "yakuman_target_label": self.yakuman_target_label,
+            "rule_options": dict(self.rule_options),
+            "match_ended": self.match_ended,
+            "match_summary": self.match_summary,
+            "match_id": self.match_id,
+            "match_created_at": self.match_created_at,
+            "match_rounds_paifu": self.match_rounds_paifu,
+            "current_round_paifu": self.current_round_paifu,
+            "next_kyoku_index": self.next_kyoku_index,
+            "next_honba": self.next_honba,
+            "dead_wall": list(self.dead_wall),
+            "kan_count": self.kan_count,
+            "dora_indicators": list(self.dora_indicators),
+            "ura_indicators": list(self.ura_indicators),
+            "live_wall": list(self.live_wall),
+            "hands": [list(h) for h in self.hands],
+            "discards": self.discards,
+            "melds": self.melds,
+            "is_riichi": list(self.is_riichi),
+            "riichi_turn": list(self.riichi_turn),
+            "furiten_temp": list(self.furiten_temp),
+            "current_turn_seat": self.current_turn_seat,
+            "turn_count": self.turn_count,
+            "last_drawn_tile": self.last_drawn_tile,
+            "last_discard_tile": self.last_discard_tile,
+            "last_discard_seat": self.last_discard_seat,
+            "phase": self.phase,
+            "pending_call_options": self.pending_call_options,
+            "round_result": self.round_result,
+            "action_logs": list(self.action_logs),
+            "user_turn_reviews": self.user_turn_reviews,
+            "user_meld_reviews": self.user_meld_reviews,
+            "_round_recorded": self._round_recorded,
+        }
+
+    def import_snapshot(self, snap: Dict[str, Any]) -> bool:
+        """保存済みの対局スナップショットから完全な状態を復元する"""
+        if not isinstance(snap, dict) or snap.get("version") != 1:
+            return False
+        hands = snap.get("hands")
+        scores = snap.get("scores")
+        if not isinstance(hands, list) or len(hands) != 4 or not isinstance(scores, list) or len(scores) != 4:
+            return False
+        try:
+            self.match_mode = str(snap.get("match_mode", "tonpu"))
+            self.rule_profile = normalize_rule_profile(snap.get("rule_profile", "last_avoid"))
+            self.starting_wind_setting = str(snap.get("starting_wind_setting", "random"))
+            self.initial_dealer_seat = int(snap.get("initial_dealer_seat", 0))
+            self.kyoku_index = int(snap.get("kyoku_index", 0))
+            self.round_wind = int(snap.get("round_wind", 0))
+            self.dealer_seat = int(snap.get("dealer_seat", 0))
+            self.honba = int(snap.get("honba", 0))
+            self.riichi_sticks = int(snap.get("riichi_sticks", 0))
+            self.scores = [int(s) for s in scores]
+            raw_styles = snap.get("seat_ai_styles") or {}
+            self.seat_ai_styles = {
+                seat: str(raw_styles.get(str(seat), raw_styles.get(seat, "balanced")))
+                for seat in (1, 2, 3)
+            }
+            self._sync_player_names_from_styles()
+            self.blind_mode = bool(snap.get("blind_mode", False))
+            self.yakuman_mode = bool(snap.get("yakuman_mode", False))
+            self.yakuman_target_label = str(snap.get("yakuman_target_label", ""))
+            ro = snap.get("rule_options")
+            if isinstance(ro, dict):
+                self.rule_options.update({k: bool(v) for k, v in ro.items() if k in self.rule_options})
+            self.match_ended = bool(snap.get("match_ended", False))
+            self.match_summary = snap.get("match_summary")
+            self.match_id = str(snap.get("match_id", ""))
+            self.match_created_at = str(snap.get("match_created_at", ""))
+            self.match_rounds_paifu = list(snap.get("match_rounds_paifu") or [])
+            self.current_round_paifu = snap.get("current_round_paifu")
+            self.next_kyoku_index = int(snap.get("next_kyoku_index", 0))
+            self.next_honba = int(snap.get("next_honba", 0))
+            self.dead_wall = [int(t) for t in (snap.get("dead_wall") or [])]
+            self.kan_count = int(snap.get("kan_count", 0))
+            self.dora_indicators = [int(t) for t in (snap.get("dora_indicators") or [])]
+            self.ura_indicators = [int(t) for t in (snap.get("ura_indicators") or [])]
+            self.live_wall = [int(t) for t in (snap.get("live_wall") or [])]
+            self.hands = [[int(t) for t in h] for h in hands]
+            self.discards = snap.get("discards") or [[], [], [], []]
+            self.melds = snap.get("melds") or [[], [], [], []]
+            self.is_riichi = [bool(x) for x in (snap.get("is_riichi") or [False, False, False, False])]
+            self.riichi_turn = [int(x) for x in (snap.get("riichi_turn") or [-1, -1, -1, -1])]
+            self.furiten_temp = [bool(x) for x in (snap.get("furiten_temp") or [False, False, False, False])]
+            self.current_turn_seat = int(snap.get("current_turn_seat", 0))
+            self.turn_count = int(snap.get("turn_count", 1))
+            self.last_drawn_tile = int(snap["last_drawn_tile"]) if snap.get("last_drawn_tile") is not None else None
+            self.last_discard_tile = int(snap["last_discard_tile"]) if snap.get("last_discard_tile") is not None else None
+            self.last_discard_seat = int(snap["last_discard_seat"]) if snap.get("last_discard_seat") is not None else None
+            self.phase = str(snap.get("phase", "wait_user_discard"))
+            self.pending_call_options = snap.get("pending_call_options") or {}
+            self.round_result = snap.get("round_result")
+            self.action_logs = list(snap.get("action_logs") or [])
+            self.user_turn_reviews = list(snap.get("user_turn_reviews") or [])
+            self.user_meld_reviews = list(snap.get("user_meld_reviews") or [])
+            self._round_recorded = bool(snap.get("_round_recorded", False))
+            self.step_events = []
+            return True
+        except Exception:
+            return False
+
     def set_ai_opponents(
         self,
         mode: Optional[str] = None,

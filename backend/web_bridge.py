@@ -62,6 +62,7 @@ RIICHI_READING_CACHE_LIMIT = 100
 # ストレージ差分検知用スナップショット
 _last_progress_raw: Optional[str] = None
 _last_paifu_snapshot: Dict[str, Tuple[int, float]] = {}
+_last_match_state_raw: Optional[str] = None
 
 
 def _read_text_if_exists(path: str) -> Optional[str]:
@@ -89,12 +90,13 @@ def _snapshot_paifu_dir() -> Dict[str, Tuple[int, float]]:
 def hydrate_storage(
     progress_json: Optional[str] = None,
     paifu_files_json: Optional[str] = None,
+    match_state_json: Optional[str] = None,
 ) -> str:
     """
     ブラウザ側（localStorage / IndexedDB）に保存済みのデータを
-    Pyodide 仮想ファイルシステムへ復元する。
+    Pyodide 仮想ファイルシステムおよび対局セッションへ復元する。
     """
-    global _last_progress_raw, _last_paifu_snapshot
+    global _last_progress_raw, _last_paifu_snapshot, _last_match_state_raw
 
     os.makedirs(DATA_DIR, exist_ok=True)
     if progress_json:
@@ -124,12 +126,21 @@ def hydrate_storage(
             pass
 
     _last_paifu_snapshot = _snapshot_paifu_dir()
+
+    if match_state_json:
+        try:
+            snap = json.loads(match_state_json)
+            if game_session.import_snapshot(snap):
+                _last_match_state_raw = match_state_json
+        except Exception:
+            pass
+
     return json.dumps({"status": "ok"}, ensure_ascii=False)
 
 
-def _collect_storage_sync() -> Optional[Dict[str, Any]]:
+def _collect_storage_sync(include_match_state: bool = False) -> Optional[Dict[str, Any]]:
     """前回のリクエストから変更があった保存データのみを返す"""
-    global _last_progress_raw, _last_paifu_snapshot
+    global _last_progress_raw, _last_paifu_snapshot, _last_match_state_raw
 
     sync: Dict[str, Any] = {}
 
@@ -158,6 +169,15 @@ def _collect_storage_sync() -> Optional[Dict[str, Any]]:
             sync["paifu_upserts"] = upserts
         if deletes:
             sync["paifu_deletes"] = deletes
+
+    if include_match_state:
+        try:
+            cur_match_raw = json.dumps(game_session.export_snapshot(), ensure_ascii=False)
+            if cur_match_raw != _last_match_state_raw:
+                _last_match_state_raw = cur_match_raw
+                sync["match_state_json"] = cur_match_raw
+        except Exception:
+            pass
 
     return sync if sync else None
 
@@ -591,7 +611,8 @@ def handle_api_request(method: str, url: str, body_text: Optional[str] = None) -
         "content_type": content_type,
         "body": body,
     }
-    sync = _collect_storage_sync()
+    include_match = path.startswith("/api/match/") or path.startswith("/api/game/")
+    sync = _collect_storage_sync(include_match_state=include_match)
     if sync:
         resp["storage_sync"] = sync
 

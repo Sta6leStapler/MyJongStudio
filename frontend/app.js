@@ -917,11 +917,15 @@ document.querySelectorAll(".nav-btn").forEach((btn) => {
   });
 });
 
-function switchTab(tab) {
-  if (state.activeTab !== tab) {
+function switchTab(tab, opts = {}) {
+  const silent = Boolean(opts && opts.silent);
+  if (!silent && state.activeTab !== tab) {
     playSFX("uiClick");
   }
   state.activeTab = tab;
+  try {
+    localStorage.setItem("janshin_active_tab_v1", tab);
+  } catch (_) {}
   document.querySelectorAll(".nav-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.tab === tab);
   });
@@ -1484,15 +1488,18 @@ async function syncMatchRulesToBackend(partial = null) {
   }
   syncMatchRulesUI();
   try {
+    const payload = {
+      hakoshita: state.ruleOptions.hakoshita,
+      double_yakuman_suuankou_daisuushii: state.ruleOptions.double_yakuman_suuankou_daisuushii,
+      double_yakuman_furiten_13_chuuren: state.ruleOptions.double_yakuman_furiten_13_chuuren,
+    };
+    if (partial && typeof partial.yakuman_mode === "boolean") {
+      payload.yakuman_mode = state.yakumanMode;
+    }
     const res = await fetch("/api/game/rules", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        yakuman_mode: state.yakumanMode,
-        hakoshita: state.ruleOptions.hakoshita,
-        double_yakuman_suuankou_daisuushii: state.ruleOptions.double_yakuman_suuankou_daisuushii,
-        double_yakuman_furiten_13_chuuren: state.ruleOptions.double_yakuman_furiten_13_chuuren,
-      }),
+      body: JSON.stringify(payload),
     });
     if (res.ok && state.matchData && !state.isAnimating) {
       const updated = await res.json();
@@ -4755,8 +4762,69 @@ async function loadDashboard() {
   }
 }
 
+// Android Chrome / PWA の最上部オーバースクロール（下スワイプ）による誤リロードを完全抑止
+function initPullToRefreshGuard() {
+  let touchStartY = 0;
+  let tracking = false;
+
+  const canScrollUpInsideAncestor = (startEl) => {
+    let cur = startEl;
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      if (cur.nodeType === 1) {
+        const st = window.getComputedStyle(cur);
+        const oy = st.overflowY;
+        if ((oy === "auto" || oy === "scroll") && cur.scrollHeight > cur.clientHeight + 1 && cur.scrollTop > 0) {
+          return true;
+        }
+      }
+      cur = cur.parentElement;
+    }
+    return false;
+  };
+
+  document.addEventListener(
+    "touchstart",
+    (e) => {
+      if (e.touches && e.touches.length === 1) {
+        touchStartY = e.touches[0].clientY;
+        tracking = true;
+      } else {
+        tracking = false;
+      }
+    },
+    { passive: true }
+  );
+
+  document.addEventListener(
+    "touchmove",
+    (e) => {
+      if (!tracking || !e.touches || e.touches.length !== 1) return;
+      const dy = e.touches[0].clientY - touchStartY;
+      if (dy <= 0) return;
+      const pageTop = (window.scrollY || window.pageYOffset || 0) <= 0 &&
+        (document.documentElement ? document.documentElement.scrollTop <= 0 : true) &&
+        (document.body ? document.body.scrollTop <= 0 : true);
+      if (pageTop && !canScrollUpInsideAncestor(e.target)) {
+        if (e.cancelable) {
+          e.preventDefault();
+        }
+      }
+    },
+    { passive: false }
+  );
+
+  document.addEventListener(
+    "touchend",
+    () => {
+      tracking = false;
+    },
+    { passive: true }
+  );
+}
+
 // ==================== 初期起動処理 ====================
 window.addEventListener("DOMContentLoaded", () => {
+  initPullToRefreshGuard();
   applyUIMode(state.uiMode, false);
   document.querySelectorAll(".ui-seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -4973,5 +5041,14 @@ window.addEventListener("DOMContentLoaded", () => {
   initCuratedSelector();
   refreshMistakeBadge();
   loadDiagnosticLauncherSummary();
+
+  // 誤リロード・アプリ再起動時も直前に開いていたタブ（特に対局中）へ自動復帰する
+  try {
+    const savedTab = localStorage.getItem("janshin_active_tab_v1");
+    const allowedTabs = new Set(["diagnostic", "match", "nanikiru", "riichi-reading", "efficiency", "dashboard"]);
+    if (savedTab && allowedTabs.has(savedTab) && savedTab !== state.activeTab) {
+      switchTab(savedTab, { silent: true });
+    }
+  } catch (_) {}
 });
 

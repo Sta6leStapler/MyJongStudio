@@ -7,6 +7,7 @@
 
 (function () {
   const PROGRESS_STORAGE_KEY = "janshin_user_progress_v1";
+  const MATCH_STATE_STORAGE_KEY = "janshin_match_state_v1";
   const PAIFU_DB_NAME = "janshin_paifu_db_v1";
   const PAIFU_STORE_NAME = "paifu_files";
 
@@ -78,6 +79,14 @@
         localStorage.setItem(PROGRESS_STORAGE_KEY, sync.progress_json);
       } catch (e) {
         console.warn("localStorage への学習データ保存に失敗しました:", e);
+      }
+    }
+
+    if (typeof sync.match_state_json === "string") {
+      try {
+        localStorage.setItem(MATCH_STATE_STORAGE_KEY, sync.match_state_json);
+      } catch (e) {
+        console.warn("localStorage への対局状態保存に失敗しました:", e);
       }
     }
 
@@ -157,11 +166,12 @@
       updateBootOverlay(8, "ブラウザ内AIエンジンの準備を開始しています...");
 
       const savedProgress = localStorage.getItem(PROGRESS_STORAGE_KEY);
+      const savedMatchState = localStorage.getItem(MATCH_STATE_STORAGE_KEY);
       const savedPaifus = await loadAllPaifuFiles();
       const paifuFilesJson = Object.keys(savedPaifus).length > 0 ? JSON.stringify(savedPaifus) : null;
 
-      const workerUrl = getRelativeAssetUrl("pyodide_worker.js?v=20261216e");
-      const bundleUrl = getRelativeAssetUrl("py_bundle.zip?v=20261216e");
+      const workerUrl = getRelativeAssetUrl("pyodide_worker.js?v=20261216q");
+      const bundleUrl = getRelativeAssetUrl("py_bundle.zip?v=20261216q");
 
       await new Promise((resolve, reject) => {
         worker = new Worker(workerUrl);
@@ -204,6 +214,7 @@
           bundleUrl,
           progressJson: savedProgress,
           paifuFilesJson,
+          matchStateJson: savedMatchState,
         });
       });
     })();

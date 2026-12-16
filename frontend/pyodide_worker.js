@@ -12,7 +12,7 @@ function postProgress(percent, message) {
   self.postMessage({ type: "progress", percent, message });
 }
 
-async function initPyodide({ bundleUrl, progressJson, paifuFilesJson }) {
+async function initPyodide({ bundleUrl, progressJson, paifuFilesJson, matchStateJson }) {
   if (initPromise) return initPromise;
 
   initPromise = (async () => {
@@ -42,7 +42,7 @@ if cwd not in sys.path:
 
     postProgress(88, "AIモジュールをロード＆学習データを復元中...");
     bridgeModule = pyodide.pyimport("backend.web_bridge");
-    bridgeModule.hydrate_storage(progressJson || null, paifuFilesJson || null);
+    bridgeModule.hydrate_storage(progressJson || null, paifuFilesJson || null, matchStateJson || null);
 
     postProgress(100, "準備完了！");
     self.postMessage({ type: "ready" });
@@ -60,6 +60,7 @@ self.onmessage = async (event) => {
         bundleUrl: msg.bundleUrl,
         progressJson: msg.progressJson,
         paifuFilesJson: msg.paifuFilesJson,
+        matchStateJson: msg.matchStateJson,
       });
     } catch (err) {
       initPromise = null;
