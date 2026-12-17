@@ -7,6 +7,9 @@ const state = {
   riichiArmed: false,
   matchData: null,
   isAnimating: false,
+  isActionPending: false,
+  pendingActionMeta: null,
+  skipNextOwnDiscardSfx: false,
   animationTimers: [],
   activeStepEvent: null,
   lastSeatToasts: {},
@@ -86,7 +89,7 @@ function syncAutoAssistUI() {
 
 function scheduleAutoMatchAction(data) {
   clearAutoActionTimer();
-  if (!data || state.isAnimating) return;
+  if (!data || state.isAnimating || state.isActionPending) return;
 
   // 1. 鳴き・ロン待ちフェーズ
   if (data.phase === "wait_user_call" && data.pending_call) {
@@ -843,7 +846,7 @@ function createTileElement(tile, options = {}) {
 
   if (onClick) {
     tileDiv.addEventListener("click", (ev) => {
-      if (Date.now() < state.suppressTileClickUntil) {
+      if (state.isActionPending || Date.now() < state.suppressTileClickUntil) {
         ev.preventDefault();
         ev.stopPropagation();
         return;
@@ -1010,6 +1013,13 @@ function getAiSpeedMs() {
 }
 
 function applyMatchResponseWithAnimation(newData) {
+  state.isActionPending = false;
+  state.pendingActionMeta = null;
+  const userHandEl = document.getElementById("match-user-hand");
+  if (userHandEl) userHandEl.classList.remove("hand-action-locked");
+  const skipOwnDiscardSfx = state.skipNextOwnDiscardSfx;
+  state.skipNextOwnDiscardSfx = false;
+
   clearAnimationTimers();
   state.hoveredCallIds = null;
   state.matchData = newData;
@@ -1031,13 +1041,40 @@ function applyMatchResponseWithAnimation(newData) {
   const stepDelay = getAiSpeedMs();
   state.isAnimating = true;
 
-  // 最初は最新イベントがまだ再生される前の状態（鳴き通知を出さない状態）で描画
-  renderMatchView(-1);
+  const firstIsAlreadyPlayedOwnDiscard =
+    skipOwnDiscardSfx && events[0] && events[0].seat === 0 && events[0].type === "discard";
 
   let elapsed = 0;
   let totalWait = 240;
 
+  if (firstIsAlreadyPlayedOwnDiscard) {
+    const ev0 = events[0];
+    state.activeStepEvent = { ...ev0, stepIdx: 0 };
+    state.lastSeatToasts[0] = {
+      tileName: ev0.tile.name,
+      isTsumogiri: ev0.is_tsumogiri,
+      isRiichi: ev0.is_riichi,
+    };
+    if (ev0.is_riichi) {
+      showBoardEventCallout(ev0);
+    } else {
+      hideBoardEventCallout();
+    }
+    // 自分の打牌は既に楽観的UIで河に表示済みなのでチラつきなしで step 0 状態から開始
+    renderMatchView(0);
+    elapsed = ev0.is_riichi ? stepDelay + 650 : Math.max(120, Math.round(stepDelay * 0.45));
+    if (events.length === 1) {
+      totalWait = ev0.is_riichi ? 850 : 180;
+    }
+  } else {
+    // 最初は最新イベントがまだ再生される前の状態（鳴き通知を出さない状態）で描画
+    renderMatchView(-1);
+  }
+
   events.forEach((ev, stepIdx) => {
+    if (firstIsAlreadyPlayedOwnDiscard && stepIdx === 0) {
+      return;
+    }
     const waitMs =
       stepIdx === 0
         ? ev.seat === 0 && ev.type === "discard"
@@ -1122,7 +1159,91 @@ async function fetchMatchState() {
   applyMatchResponseWithAnimation(data);
 }
 
+function applyPendingActionVisuals(meta) {
+  if (!meta) return;
+
+  // 1. 手牌を即時ロック（二重送信・別牌誤タップを完全に防止）
+  const userHandEl = document.getElementById("match-user-hand");
+  if (userHandEl) {
+    userHandEl.classList.add("hand-action-locked");
+    if (meta.type === "discard" && meta.tileId != null) {
+      const targetWrap = userHandEl.querySelector(`[data-hand-tile-id="${meta.tileId}"]`);
+      if (targetWrap) {
+        targetWrap.classList.add("tile-pending-discard");
+      }
+    }
+  }
+
+  // 2. 打牌時は自分の河へ仮の捨て牌を 0ms で即時配置し、打牌トーストも更新
+  if (meta.type === "discard" && meta.tileObj) {
+    const riverEl = document.getElementById("p0-river");
+    if (riverEl) {
+      riverEl.querySelectorAll(".latest-discard").forEach((el) => el.classList.remove("latest-discard"));
+      const existingDiscards = (state.matchData && state.matchData.players && state.matchData.players[0] && state.matchData.players[0].discards) || [];
+      const optTile = createTileElement(meta.tileObj, {
+        small: true,
+        isRiverTile: true,
+        riverTurn: existingDiscards.length + 1,
+        isRiichiSideways: Boolean(meta.declareRiichi),
+        isTsumogiri: Boolean(meta.isTsumogiri),
+        isLatestDiscard: true,
+        animateDiscard: true,
+      });
+      optTile.classList.add("optimistic-discard-tile");
+      riverEl.appendChild(optTile);
+    }
+    const toastEl = document.getElementById("p0-toast");
+    if (toastEl) {
+      toastEl.classList.remove("hidden");
+      toastEl.className = "action-toast " + (meta.isTsumogiri ? "toast-tsumogiri" : "toast-tedashi");
+      const prefix = meta.declareRiichi ? "⚡リーチ！・" : meta.isTsumogiri ? "⏩ ツモ切り: " : "🔥 手出し: ";
+      toastEl.textContent = `${prefix}${meta.tileName || meta.tileObj.name}`;
+    }
+  }
+
+  // 3. アクションボタンを即座にスピナー付き「受付済」表示へ切り替え（連打・誤タップ防止）
+  const actContainer = document.getElementById("match-action-buttons");
+  if (actContainer) {
+    actContainer.innerHTML = `<span class="action-pending-pill" role="status" aria-live="polite"><span class="action-pending-spinner" aria-hidden="true"></span>${meta.label}</span>`;
+  }
+
+  // 4. 鳴き通知バナー・卓中央ターン表示・モバイル上部チップも即時更新
+  const callBanner = document.getElementById("call-highlight-banner");
+  if (callBanner && meta.type === "call") {
+    callBanner.classList.remove("hidden");
+    callBanner.innerHTML = `<span class="action-pending-spinner" aria-hidden="true"></span> <strong>${meta.label}</strong>`;
+  }
+
+  const turnIndEl = document.getElementById("match-turn-indicator");
+  if (turnIndEl) {
+    turnIndEl.className = "turn-status-line ai-thinking";
+    turnIndEl.textContent = `⏳ ${meta.label}`;
+  }
+
+  const mobileTip = document.getElementById("mobile-coach-mini-tip");
+  if (mobileTip) {
+    mobileTip.textContent = `⏳ ${meta.label}`;
+    mobileTip.classList.remove("hidden");
+    mobileTip.classList.add("pending-action");
+  }
+}
+
+function clearPendingActionFallbackUI() {
+  state.isActionPending = false;
+  state.pendingActionMeta = null;
+  state.skipNextOwnDiscardSfx = false;
+  const userHandEl = document.getElementById("match-user-hand");
+  if (userHandEl) userHandEl.classList.remove("hand-action-locked");
+  const mobileTip = document.getElementById("mobile-coach-mini-tip");
+  if (mobileTip) mobileTip.classList.remove("pending-action");
+  if (state.matchData) {
+    renderMatchView(null);
+  }
+}
+
 async function startNewRound(resetMatch = false) {
+  if (state.isActionPending) return;
+  clearArmedTile();
   clearAutoActionTimer();
   setMobileSettingsOpen(false);
   playSFX("roundStart");
@@ -1131,6 +1252,10 @@ async function startNewRound(resetMatch = false) {
   state.manualHandOrder = [];
   state.manualHandRoundKey = "";
   state.lastAutoPlacedDrawKey = "";
+  state.isActionPending = true;
+  state.pendingActionMeta = { type: "new_round", label: "新しい局を準備中（AI思考中）..." };
+  applyPendingActionVisuals(state.pendingActionMeta);
+
   const params = new URLSearchParams();
   params.set("reset_match", resetMatch ? "true" : "false");
   params.set("rule_profile", state.ruleProfile);
@@ -1141,62 +1266,149 @@ async function startNewRound(resetMatch = false) {
     if (modeEl) params.set("match_mode", modeEl.value);
     if (windEl) params.set("starting_wind", windEl.value);
   }
-  const res = await fetch(`/api/game/new_round?${params.toString()}`, { method: "POST" });
-  const data = await res.json();
-  applyMatchResponseWithAnimation(data);
+  try {
+    const res = await fetch(`/api/game/new_round?${params.toString()}`, { method: "POST" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    applyMatchResponseWithAnimation(data);
+  } catch (err) {
+    console.error("startNewRound failed:", err);
+    clearPendingActionFallbackUI();
+  }
 }
 
 async function sendUserDiscard(tileId) {
-  if (state.isAnimating) return;
+  if (state.isAnimating || state.isActionPending) return;
+  clearArmedTile();
   clearAutoActionTimer();
   const declareRiichi = state.riichiArmed;
   state.riichiArmed = false;
-  const res = await fetch("/api/game/discard", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ tile_id: tileId, declare_riichi: declareRiichi }),
-  });
-  const data = await res.json();
-  applyMatchResponseWithAnimation(data);
+
+  const userHand = (state.matchData && state.matchData.players && state.matchData.players[0] && state.matchData.players[0].hand) || [];
+  const tileObj = userHand.find((t) => t.id === tileId) || null;
+  const lastDrawnId = state.matchData && state.matchData.last_drawn_tile ? state.matchData.last_drawn_tile.id : null;
+  const isTsumogiri = lastDrawnId !== null && tileId === lastDrawnId;
+  const tileName = tileObj ? tileObj.name : "選択牌";
+
+  // 0ms 即時フィードバック（効果音＋手牌切り出し演出＋河へ仮配置＋操作ロック）
+  if (declareRiichi) {
+    playSFX("riichi");
+  } else {
+    playSFX(isTsumogiri ? "tsumogiri" : "tileDiscard");
+  }
+  state.skipNextOwnDiscardSfx = true;
+  state.isActionPending = true;
+  state.pendingActionMeta = {
+    type: "discard",
+    tileId,
+    tileObj,
+    tileName,
+    declareRiichi,
+    isTsumogiri,
+    label: declareRiichi
+      ? `リーチ（打 ${tileName}）受付済・AI思考中...`
+      : `打 ${tileName} 受付済・AI思考中...`,
+  };
+  applyPendingActionVisuals(state.pendingActionMeta);
+
+  try {
+    const res = await fetch("/api/game/discard", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tile_id: tileId, declare_riichi: declareRiichi }),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    applyMatchResponseWithAnimation(data);
+  } catch (err) {
+    console.error("sendUserDiscard failed:", err);
+    clearPendingActionFallbackUI();
+  }
 }
 
 async function sendUserTsumo() {
-  if (state.isAnimating) return;
+  if (state.isAnimating || state.isActionPending) return;
+  clearArmedTile();
   clearAutoActionTimer();
-  const res = await fetch("/api/game/tsumo", { method: "POST" });
-  const data = await res.json();
-  applyMatchResponseWithAnimation(data);
+  playSFX("uiClick");
+  state.isActionPending = true;
+  state.pendingActionMeta = { type: "tsumo", label: "ツモ和了 受付済・集計中..." };
+  applyPendingActionVisuals(state.pendingActionMeta);
+  try {
+    const res = await fetch("/api/game/tsumo", { method: "POST" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    applyMatchResponseWithAnimation(data);
+  } catch (err) {
+    console.error("sendUserTsumo failed:", err);
+    clearPendingActionFallbackUI();
+  }
 }
 
 async function sendUserCall(action, meldTileIds = null) {
+  if (state.isActionPending) return;
   // 鳴きボタンが押されたらアニメーション中であっても即時キャンセルして実行する
+  clearArmedTile();
   clearAnimationTimers();
   state.hoveredCallIds = null;
   if (action === "skip") {
     playSFX("uiClick");
   } else if (action === "pon" || action === "chi" || action === "kan") {
     playSFX("call");
+  } else if (action === "ron") {
+    playSFX("uiClick");
   }
-  const res = await fetch("/api/game/call", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action, meld_tile_ids: meldTileIds }),
-  });
-  const data = await res.json();
-  applyMatchResponseWithAnimation(data);
+  const actionLabelMap = {
+    pon: "ポン 受付済・処理中...",
+    chi: "チー 受付済・処理中...",
+    kan: "カン 受付済・処理中...",
+    ron: "ロン和了 受付済・集計中...",
+    skip: "スルー 受付済・AI思考中...",
+  };
+  state.isActionPending = true;
+  state.pendingActionMeta = {
+    type: "call",
+    action,
+    label: actionLabelMap[action] || "操作 受付済・処理中...",
+  };
+  applyPendingActionVisuals(state.pendingActionMeta);
+  try {
+    const res = await fetch("/api/game/call", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action, meld_tile_ids: meldTileIds }),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    applyMatchResponseWithAnimation(data);
+  } catch (err) {
+    console.error("sendUserCall failed:", err);
+    clearPendingActionFallbackUI();
+  }
 }
 
 async function sendUserSelfKan(tile34) {
+  if (state.isActionPending) return;
+  clearArmedTile();
   clearAnimationTimers();
   state.hoveredCallIds = null;
   playSFX("call");
-  const res = await fetch("/api/game/self_kan", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ tile34 }),
-  });
-  const data = await res.json();
-  applyMatchResponseWithAnimation(data);
+  state.isActionPending = true;
+  state.pendingActionMeta = { type: "self_kan", label: "カン 受付済・嶺上ツモ中..." };
+  applyPendingActionVisuals(state.pendingActionMeta);
+  try {
+    const res = await fetch("/api/game/self_kan", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tile34 }),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    applyMatchResponseWithAnimation(data);
+  } catch (err) {
+    console.error("sendUserSelfKan failed:", err);
+    clearPendingActionFallbackUI();
+  }
 }
 
 // 本格日本麻雀ルール準拠の副露面子描画（誰から鳴いたかで横向き牌の位置を変える：上家=左 / 対面=中 / 下家=右）
@@ -2143,6 +2355,7 @@ function renderMatchView(animStepIdx = null) {
 
   const mobileTip = document.getElementById("mobile-coach-mini-tip");
   if (mobileTip) {
+    mobileTip.classList.remove("pending-action");
     const callEval = !state.isAnimating ? data.call_coach_analysis : null;
     if (state.blindMode && data.phase !== "round_end") {
       mobileTip.textContent = "🎯 ブラインド計測中";

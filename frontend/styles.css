@@ -6046,3 +6046,70 @@ body.ui-mobile .win-yaku-item {
   font-size: 0.76rem;
   padding: 3px 7px;
 }
+
+/* ==================== 打牌・鳴き即時レスポンス＆処理中ロック演出 ==================== */
+.user-hand-row.hand-action-locked {
+  pointer-events: none;
+}
+
+.user-hand-row.hand-action-locked .mj-tile {
+  filter: brightness(0.84);
+  transition: transform 0.14s ease, opacity 0.14s ease, filter 0.14s ease;
+}
+
+.user-hand-row .tile-wrapper.tile-pending-discard .mj-tile {
+  transform: translateY(-20px) scale(0.92) !important;
+  opacity: 0.34 !important;
+  filter: saturate(0.7) !important;
+  box-shadow: 0 0 0 2px rgba(250, 204, 21, 0.85) !important;
+}
+
+.optimistic-discard-tile .mj-tile {
+  box-shadow:
+    0 0 0 2px rgba(250, 204, 21, 0.92),
+    0 4px 12px rgba(250, 204, 21, 0.35);
+}
+
+.action-pending-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 13px;
+  border-radius: 999px;
+  font-size: 0.82rem;
+  font-weight: 800;
+  color: #fef08a;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid rgba(250, 204, 21, 0.65);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.38);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.action-pending-spinner {
+  display: inline-block;
+  width: 13px;
+  height: 13px;
+  border: 2px solid rgba(254, 240, 138, 0.32);
+  border-top-color: #fde047;
+  border-radius: 50%;
+  animation: janshin-action-spin 0.65s linear infinite;
+  flex-shrink: 0;
+}
+
+@keyframes janshin-action-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+body.ui-mobile .action-pending-pill {
+  font-size: 0.74rem;
+  padding: 4px 10px;
+}
+
+body.ui-mobile .mobile-coach-mini-tip.pending-action {
+  color: #fef08a;
+  background: rgba(202, 138, 4, 0.28);
+  border-color: rgba(250, 204, 21, 0.65);
+}
