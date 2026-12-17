@@ -13,6 +13,13 @@ dist/
 data/user_progress.json
 data/paifu_history/
 
+# MIAI / Mikiri ネイティブバイナリ・モデル重み（大容量ファイル）
+miai_runtime/*.safetensors
+miai_runtime/*.dll
+miai_runtime/*.so
+miai_runtime/*.exe
+miai_runtime/*.zip
+
 # OS / Editor
 .DS_Store
 Thumbs.db

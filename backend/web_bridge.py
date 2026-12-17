@@ -11,6 +11,12 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from backend.ai_brain import classify_decision_mistake, evaluate_hand_with_ai
+from backend.miai_engine import (
+    get_miai_status,
+    is_webgpu_active,
+    precompute_snapshot_webgpu,
+    register_web_miai_bridge,
+)
 from backend.diagnostics import create_diagnostic_session, grade_diagnostic_session
 from backend.drill_manager import (
     CURATED_NANIKIRU_PROBLEMS,
@@ -231,6 +237,10 @@ def _dispatch(
 ) -> Tuple[int, str, str]:
     """戻り値: (status_code, content_type, body_str)"""
     m = method.upper()
+
+    # ---------- AI エンジン状態 ----------
+    if m == "GET" and path == "/api/ai/status":
+        return 200, "application/json; charset=utf-8", json.dumps(get_miai_status(), ensure_ascii=False)
 
     # ---------- 牌効率 ----------
     if m == "GET" and path == "/api/efficiency/new":
@@ -586,6 +596,12 @@ def _dispatch(
     raise BridgeHTTPError(404, f"未対応のAPIエンドポイントです: {m} {path}")
 
 
+def register_miai_bridge(bridge: Any) -> str:
+    """pyodide_worker.js で初期化した MiaiBrowserEngine を登録する"""
+    register_web_miai_bridge(bridge)
+    return json.dumps(get_miai_status(), ensure_ascii=False)
+
+
 def handle_api_request(method: str, url: str, body_text: Optional[str] = None) -> str:
     """
     JS (Web Worker) から呼ばれる単一エントリポイント。
@@ -597,6 +613,126 @@ def handle_api_request(method: str, url: str, body_text: Optional[str] = None) -
 
     try:
         status, content_type, body = _dispatch(method, path, qs, body_text)
+    except BridgeHTTPError as e:
+        status = e.status
+        content_type = "application/json; charset=utf-8"
+        body = json.dumps({"detail": e.detail}, ensure_ascii=False)
+    except Exception as e:
+        status = 500
+        content_type = "application/json; charset=utf-8"
+        body = json.dumps({"detail": f"内部エラー: {type(e).__name__}: {e}"}, ensure_ascii=False)
+
+    resp: Dict[str, Any] = {
+        "status": status,
+        "content_type": content_type,
+        "body": body,
+    }
+    include_match = path.startswith("/api/match/") or path.startswith("/api/game/")
+    sync = _collect_storage_sync(include_match_state=include_match)
+    if sync:
+        resp["storage_sync"] = sync
+
+    return json.dumps(resp, ensure_ascii=False)
+
+
+async def _dispatch_async(
+    method: str,
+    path: str,
+    qs: Dict[str, List[str]],
+    body_text: Optional[str],
+) -> Optional[Tuple[int, str, str]]:
+    """
+    WebGPU (非同期推論) が有効なブラウザ環境（Galaxy S24 FE 等）向けの高速非同期ルート。
+    未対象エンドポイントは None を返し、通常の同期 _dispatch（WASM SIMD128）へ委譲する。
+    """
+    if not is_webgpu_active():
+        return None
+
+    m = method.upper()
+    if m == "GET" and path == "/api/game/state":
+        data = await game_session.get_public_state_async()
+        return 200, "application/json; charset=utf-8", json.dumps(data, ensure_ascii=False)
+
+    if m == "POST" and path == "/api/game/new_round":
+        data = await game_session.start_new_round_async(
+            reset_match=_parse_bool(_q_one(qs, "reset_match"), False),
+            match_mode=_q_one(qs, "match_mode"),
+            starting_wind=_q_one(qs, "starting_wind"),
+            rule_profile=_q_one(qs, "rule_profile"),
+            yakuman_mode=(
+                _parse_bool(_q_one(qs, "yakuman_mode"))
+                if _q_one(qs, "yakuman_mode") is not None
+                else None
+            ),
+        )
+        return 200, "application/json; charset=utf-8", json.dumps(data, ensure_ascii=False)
+
+    if m == "POST" and path == "/api/game/discard":
+        req = _parse_json_body(body_text)
+        data = await game_session.user_discard_async(
+            tile_id=int(req["tile_id"]),
+            declare_riichi=bool(req.get("declare_riichi", False)),
+        )
+        return 200, "application/json; charset=utf-8", json.dumps(data, ensure_ascii=False)
+
+    if m == "POST" and path == "/api/game/call":
+        req = _parse_json_body(body_text)
+        data = await game_session.user_call_action_async(
+            action=str(req.get("action", "skip")),
+            meld_tile_ids=req.get("meld_tile_ids"),
+        )
+        return 200, "application/json; charset=utf-8", json.dumps(data, ensure_ascii=False)
+
+    if m == "POST" and path == "/api/game/rule_profile":
+        req = _parse_json_body(body_text)
+        game_session.set_rule_profile(rule_profile=str(req.get("rule_profile", "last_avoid")))
+        data = await game_session.get_public_state_async()
+        return 200, "application/json; charset=utf-8", json.dumps(data, ensure_ascii=False)
+
+    if m == "POST" and path == "/api/game/opponents":
+        req = _parse_json_body(body_text)
+        game_session.set_ai_opponents(mode=req.get("mode"), styles=req.get("styles"))
+        data = await game_session.get_public_state_async()
+        return 200, "application/json; charset=utf-8", json.dumps(data, ensure_ascii=False)
+
+    if m == "POST" and path == "/api/efficiency/analyze":
+        req = _parse_json_body(body_text)
+        hand_str = req.get("hand_str", "")
+        tiles136 = parse_hand_string_to_136(hand_str)
+        if len(tiles136) == 13:
+            used = set(tiles136)
+            tiles136.append(next(i for i in range(136) if i not in used))
+        if len(tiles136) == 14:
+            dora136 = parse_hand_string_to_136(req.get("dora_str") or "1m")[:1] or [0]
+            await precompute_snapshot_webgpu(
+                tiles136=tiles136,
+                dora_indicators136=dora136,
+                opponents=req.get("opponents"),
+                round_wind=int(req.get("round_wind", 0)),
+                seat_wind=int(req.get("seat_wind", 0)),
+                turn=int(req.get("turn", 6)),
+                rule_profile=str(req.get("rule_profile", "last_avoid")),
+            )
+        return None
+
+    return None
+
+
+async def handle_api_request_async(method: str, url: str, body_text: Optional[str] = None) -> str:
+    """
+    Web Worker (pyodide_worker.js) から await で呼ばれる非同期エントリポイント。
+    WebGPU 有効時は GPU 非同期推論を行い、それ以外は同期 WASM SIMD128 へ透過フォールバックする。
+    """
+    parsed = urlsplit(url)
+    path = parsed.path
+    qs = parse_qs(parsed.query)
+
+    try:
+        async_res = await _dispatch_async(method, path, qs, body_text)
+        if async_res is None:
+            status, content_type, body = _dispatch(method, path, qs, body_text)
+        else:
+            status, content_type, body = async_res
     except BridgeHTTPError as e:
         status = e.status
         content_type = "application/json; charset=utf-8"

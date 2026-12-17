@@ -4953,9 +4953,9 @@ window.addEventListener("DOMContentLoaded", () => {
     const sel = document.getElementById(`select-ai-seat-${seat}`);
     if (sel) {
       sel.addEventListener("change", () => {
-        const s1 = document.getElementById("select-ai-seat-1")?.value || "balanced";
-        const s2 = document.getElementById("select-ai-seat-2")?.value || "balanced";
-        const s3 = document.getElementById("select-ai-seat-3")?.value || "balanced";
+        const s1 = document.getElementById("select-ai-seat-1")?.value || "miai_b";
+        const s2 = document.getElementById("select-ai-seat-2")?.value || "miai_b";
+        const s3 = document.getElementById("select-ai-seat-3")?.value || "miai_b";
         updateAiOpponents("custom", [s1, s2, s3]);
       });
     }
@@ -5037,6 +5037,29 @@ window.addEventListener("DOMContentLoaded", () => {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ rule_profile: state.ruleProfile }),
   }).catch(() => {});
+
+  // 稼働中のAIエンジン状態（MIAI WebGPU/WASM/Native / フォールバック）をバッジへ反映
+  fetch("/api/ai/status")
+    .then((r) => (r.ok ? r.json() : null))
+    .then((info) => {
+      if (!info) return;
+      const badge = document.getElementById("ai-engine-badge");
+      if (badge) {
+        badge.textContent = info.available
+          ? (info.engine || "MIAI Engine (Mikiri v2612)")
+          : (info.engine || "Local AI Engine (Fallback)");
+      }
+      const coachTitle = document.getElementById("coach-engine-title");
+      if (coachTitle) {
+        if (info.available) {
+          const tag = info.backend === "webgpu" ? "MIAI WebGPU" : (info.backend === "wasm" ? "MIAI WASM" : "MIAI");
+          coachTitle.textContent = `🤖 リアルタイムAI検討 (${tag})`;
+        } else {
+          coachTitle.textContent = "🤖 リアルタイムAI検討 (Fallback)";
+        }
+      }
+    })
+    .catch(() => {});
 
   initCuratedSelector();
   refreshMistakeBadge();

@@ -9,6 +9,7 @@ import json
 
 from backend.tiles import parse_hand_string_to_136, code_to_tile34
 from backend.ai_brain import evaluate_hand_with_ai, classify_decision_mistake
+from backend.miai_engine import get_miai_status
 from backend.drill_manager import (
     generate_efficiency_hand,
     generate_nanikiru_problem,
@@ -150,6 +151,11 @@ class RiichiReadingSubmitRequest(BaseModel):
     selected_tiles34: List[int]
     elapsed_seconds: float = 0.0
 
+
+
+@app.get("/api/ai/status")
+def api_ai_status():
+    return get_miai_status()
 
 
 @app.get("/api/efficiency/new")

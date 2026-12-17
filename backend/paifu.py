@@ -12,6 +12,10 @@ from backend.ai_brain import (
     evaluate_hand_with_ai,
     classify_decision_mistake,
 )
+from backend.miai_engine import (
+    is_miai_available,
+    review_round_with_miai,
+)
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
 PAIFU_DIR = os.path.join(DATA_DIR, "paifu_history")
@@ -404,6 +408,8 @@ def _reanalyze_turn_snapshot(
     rnd: Dict[str, Any],
     rule_profile: str,
     compare_other: bool = True,
+    miai_result: Optional[Dict[str, Any]] = None,
+    other_miai_result: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     牌譜に保存された各巡スナップショットを指定ルール（トップ取り / ラス回避）で再評価し、
@@ -462,6 +468,8 @@ def _reanalyze_turn_snapshot(
         open_melds=user_melds,
         score_situation=score_sit,
         rule_profile=rule_profile,
+        miai_result=miai_result,
+        from_live_session=(miai_result is not None),
     )
 
     best_c = ai_eval.get("best_choice")
@@ -523,6 +531,8 @@ def _reanalyze_turn_snapshot(
             open_melds=user_melds,
             score_situation=score_sit,
             rule_profile=other_rp,
+            miai_result=other_miai_result,
+            from_live_session=(other_miai_result is not None),
         )
         o_best = other_eval.get("best_choice")
         if o_best:
@@ -587,11 +597,32 @@ def build_paifu_review_summary(
     blunders = 0
     mistakes = 0
 
+    east_only = (match_record.get("match_mode") == "tonpu")
+    other_rp = "last_avoid" if effective_rp == "top_prize" else "top_prize"
+    use_miai_full = reanalyze and is_miai_available()
+
     for r_idx, rnd in enumerate(match_record.get("rounds", [])):
         raw_reviews = rnd.get("user_reviews", [])
         if reanalyze:
+            miai_turns = (
+                review_round_with_miai(rnd, viewer_seat=0, rule_profile=effective_rp, east_only=east_only)
+                if (use_miai_full and rnd.get("events"))
+                else {}
+            )
+            other_miai_turns = (
+                review_round_with_miai(rnd, viewer_seat=0, rule_profile=other_rp, east_only=east_only)
+                if (use_miai_full and compare_other and rnd.get("events"))
+                else {}
+            )
             reviews = [
-                _reanalyze_turn_snapshot(rv, rnd, effective_rp, compare_other=compare_other)
+                _reanalyze_turn_snapshot(
+                    rv,
+                    rnd,
+                    effective_rp,
+                    compare_other=compare_other,
+                    miai_result=miai_turns.get(int(rv.get("turn", 0))),
+                    other_miai_result=other_miai_turns.get(int(rv.get("turn", 0))),
+                )
                 for rv in raw_reviews
             ]
         else:

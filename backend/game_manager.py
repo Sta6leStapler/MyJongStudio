@@ -34,6 +34,17 @@ from backend.paifu import (
     build_paifu_review_summary,
     compute_rule_rankings,
 )
+from backend.miai_engine import (
+    MiaiTableManager,
+    MIAI_BOT_META,
+    is_miai_available,
+    is_webgpu_active,
+    get_miai_status,
+    ai_style_to_miai_bot,
+    rule_profile_to_miai_bot,
+    mjai_to_tile34_aka,
+    precompute_seat_webgpu,
+)
 
 WIND_NAMES = ["東", "南", "西", "北"]
 STARTING_WIND_TO_DEALER = {
@@ -43,27 +54,47 @@ STARTING_WIND_TO_DEALER = {
     "north": 1,  # 自分が北家 -> 親はseat 1(下家)
 }
 AI_CHARACTER_CATALOG: Dict[str, Dict[str, str]] = {
-    "speed_furo": {
-        "key": "speed_furo",
-        "name": "AI 雀神・颯",
-        "label": "速攻・副露型",
-        "desc": "役牌や喰いタンから積極的に鳴いて最速アガリを狙うスピード重視のAI。",
+    "miai_a": {
+        "key": "miai_a",
+        "name": "MIAI-A (トップ取り)",
+        "label": "トップ取り特化",
+        "desc": MIAI_BOT_META["A"]["desc"],
     },
-    "balanced": {
-        "key": "balanced",
-        "name": "AI 雀神・凛",
-        "label": "現代バランス型",
-        "desc": "牌効率・打点・押し引き・守備を高水準で両立する現代麻雀AI。",
+    "miai_b": {
+        "key": "miai_b",
+        "name": "MIAI-B (バランス)",
+        "label": "バランス型",
+        "desc": MIAI_BOT_META["B"]["desc"],
     },
-    "value_menzen": {
-        "key": "value_menzen",
-        "name": "AI 雀神・巌",
-        "label": "門前・高打点型",
-        "desc": "鳴きを控え門前リーチ・ドラ・満貫以上の高打点手を狙う重量級AI。",
+    "miai_c": {
+        "key": "miai_c",
+        "name": "MIAI-C (ラス回避)",
+        "label": "ラス回避特化",
+        "desc": MIAI_BOT_META["C"]["desc"],
+    },
+    "miai_h": {
+        "key": "miai_h",
+        "name": "MIAI-H (ラス回避・H)",
+        "label": "試験版ラス回避",
+        "desc": MIAI_BOT_META["H"]["desc"],
     },
 }
-AI_STYLE_KEYS = ["speed_furo", "balanced", "value_menzen"]
+LEGACY_STYLE_MAP: Dict[str, str] = {
+    "value_menzen": "miai_a",
+    "balanced": "miai_b",
+    "speed_furo": "miai_c",
+}
+AI_STYLE_KEYS = ["miai_a", "miai_b", "miai_c", "miai_h"]
 SEAT_POS_LABELS = {0: "自家", 1: "下家", 2: "対家", 3: "上家"}
+
+
+def _normalize_ai_style_key(val: Optional[str]) -> str:
+    k = str(val or "").strip()
+    if k in AI_CHARACTER_CATALOG:
+        return k
+    if k in LEGACY_STYLE_MAP:
+        return LEGACY_STYLE_MAP[k]
+    return "miai_b"
 
 
 class LocalMatchGame:
@@ -86,7 +117,7 @@ class LocalMatchGame:
         self.honba: int = 0
         self.riichi_sticks: int = 0
         self.scores: List[int] = [25000, 25000, 25000, 25000]
-        # 初期状態は3種類のAIをランダムに下家・対家・上家へ配置
+        # 初期状態はMIAIモデルをランダムに下家・対家・上家へ配置
         init_order = list(AI_STYLE_KEYS)
         random.shuffle(init_order)
         self.seat_ai_styles: Dict[int, str] = {
@@ -94,6 +125,7 @@ class LocalMatchGame:
             2: init_order[1],
             3: init_order[2],
         }
+        self._miai_table = MiaiTableManager()
         self.player_names: List[str] = ["あなた (自家)", "", "", ""]
         self._sync_player_names_from_styles()
         self.step_events: List[Dict[str, Any]] = []
@@ -118,9 +150,68 @@ class LocalMatchGame:
     def _sync_player_names_from_styles(self) -> None:
         self.player_names = ["あなた (自家)"]
         for seat in (1, 2, 3):
-            st_key = self.seat_ai_styles.get(seat, "balanced")
-            meta = AI_CHARACTER_CATALOG.get(st_key, AI_CHARACTER_CATALOG["balanced"])
+            st_key = _normalize_ai_style_key(self.seat_ai_styles.get(seat, "miai_b"))
+            self.seat_ai_styles[seat] = st_key
+            meta = AI_CHARACTER_CATALOG.get(st_key, AI_CHARACTER_CATALOG["miai_b"])
             self.player_names.append(f"{meta['name']} ({SEAT_POS_LABELS[seat]})")
+
+    def _eval_seat_with_miai(self, seat: int, with_outcome: bool = False) -> Optional[Dict[str, Any]]:
+        """現在局のステートフル MIAI セッションから指定座席の推論結果を取得する"""
+        if not is_miai_available() or self.current_round_paifu is None:
+            return None
+        if seat == 0:
+            model_key, bot_id = rule_profile_to_miai_bot(self.rule_profile)
+        else:
+            model_key, bot_id = ai_style_to_miai_bot(self.seat_ai_styles.get(seat, "miai_b"), self.rule_profile)
+        return self._miai_table.evaluate_seat(
+            round_paifu=self.current_round_paifu,
+            seat=seat,
+            model_key=model_key,
+            bot_id=bot_id,
+            east_only=(self.match_mode == "tonpu"),
+            with_outcome=with_outcome,
+        )
+
+    def _pick_hand_tile_for_mjai(
+        self,
+        seat: int,
+        pai: str,
+        prefer_tsumogiri: bool = False,
+    ) -> Optional[int]:
+        """MJAI牌文字列に対応する手牌内の実136牌IDを選択する"""
+        t34, aka = mjai_to_tile34_aka(pai)
+        if t34 < 0:
+            return None
+        hand = self.hands[seat]
+        exact = [tid for tid in hand if (tid // 4) == t34 and is_aka(tid) == aka]
+        if not exact:
+            exact = [tid for tid in hand if (tid // 4) == t34]
+        if not exact:
+            return None
+        if prefer_tsumogiri and self.last_drawn_tile in exact:
+            return self.last_drawn_tile
+        if not prefer_tsumogiri and len(exact) > 1 and self.last_drawn_tile in exact:
+            non_drawn = [tid for tid in exact if tid != self.last_drawn_tile]
+            if non_drawn:
+                return non_drawn[0]
+        return exact[0]
+
+    def _match_consumed_tiles_in_hand(self, seat: int, consumed_mjai: List[str]) -> Optional[List[int]]:
+        """MJAI consumed 牌リストを手牌内の実136牌IDリストへ重複なく対応付ける"""
+        pool = list(self.hands[seat])
+        picked: List[int] = []
+        for pai in consumed_mjai:
+            t34, aka = mjai_to_tile34_aka(pai)
+            if t34 < 0:
+                return None
+            match = next((tid for tid in pool if (tid // 4) == t34 and is_aka(tid) == aka), None)
+            if match is None:
+                match = next((tid for tid in pool if (tid // 4) == t34), None)
+            if match is None:
+                return None
+            pool.remove(match)
+            picked.append(match)
+        return picked
 
     def export_snapshot(self) -> Dict[str, Any]:
         """対局中の完全な状態をJSONシリアライズ可能な辞書としてエクスポートする（誤リロード復旧用）"""
@@ -196,9 +287,10 @@ class LocalMatchGame:
             self.scores = [int(s) for s in scores]
             raw_styles = snap.get("seat_ai_styles") or {}
             self.seat_ai_styles = {
-                seat: str(raw_styles.get(str(seat), raw_styles.get(seat, "balanced")))
+                seat: _normalize_ai_style_key(raw_styles.get(str(seat), raw_styles.get(seat, "miai_b")))
                 for seat in (1, 2, 3)
             }
+            self._miai_table.reset_round()
             self._sync_player_names_from_styles()
             self.blind_mode = bool(snap.get("blind_mode", False))
             self.yakuman_mode = bool(snap.get("yakuman_mode", False))
@@ -265,8 +357,8 @@ class LocalMatchGame:
         elif styles and len(styles) >= 3:
             for idx, seat in enumerate((1, 2, 3)):
                 val = str(styles[idx] or "random")
-                if val in AI_CHARACTER_CATALOG:
-                    self.seat_ai_styles[seat] = val
+                if val in AI_CHARACTER_CATALOG or val in LEGACY_STYLE_MAP:
+                    self.seat_ai_styles[seat] = _normalize_ai_style_key(val)
                 else:
                     self.seat_ai_styles[seat] = random.choice(AI_STYLE_KEYS)
 
@@ -571,6 +663,7 @@ class LocalMatchGame:
         starting_wind: Optional[str] = None,
         rule_profile: Optional[str] = None,
         yakuman_mode: Optional[bool] = None,
+        _auto_advance: bool = True,
     ) -> Dict[str, Any]:
         if match_mode in ("tonpu", "hanchan"):
             self.match_mode = match_mode
@@ -647,6 +740,7 @@ class LocalMatchGame:
         self.user_meld_reviews: List[Dict[str, Any]] = []
         self._round_recorded = False
         self.step_events = []
+        self._miai_table.reset_round()
 
         # 今局の牌譜レコーダーを初期化
         self.current_round_paifu = {
@@ -675,8 +769,10 @@ class LocalMatchGame:
 
         # 親の第1ツモを実行してAIの手番なら自動で進める
         self._draw_tile(self.current_turn_seat)
-        self._advance_until_user_action()
-        return self.get_public_state()
+        if _auto_advance:
+            self._advance_until_user_action()
+            return self.get_public_state()
+        return {}
 
     def _record_paifu_event(self, ev: Dict[str, Any]) -> None:
         if self.current_round_paifu is not None:
@@ -881,53 +977,112 @@ class LocalMatchGame:
         self._reveal_new_dora()
         return self._draw_tile(seat, is_rinshan=True)
 
-    def _advance_until_user_action(self) -> None:
-        safety_counter = 0
-        while self.phase not in ("round_end", "wait_user_discard", "wait_user_call") and safety_counter < 240:
-            safety_counter += 1
-            seat = self.current_turn_seat
+    def _step_one_ai_turn(self) -> bool:
+        """AI 1手番を実行する。継続すべきなら True、ユーザー待ち/局終了なら False を返す"""
+        seat = self.current_turn_seat
+        if seat == 0:
+            self.phase = "wait_user_discard"
+            return False
 
-            if seat == 0:
-                self.phase = "wait_user_discard"
-                return
-
-            # AI (seat 1..3) の手番
-            if self.last_drawn_tile is not None:
-                win_res = self._can_win_on_tile(seat, self.last_drawn_tile, is_tsumo=True)
-                if win_res:
-                    self._finish_round_by_win(
-                        winner_seat=seat,
-                        loser_seat=None,
-                        win_tile136=self.last_drawn_tile,
-                        win_res=win_res,
-                        is_tsumo=True,
-                    )
-                    return
-
-                # AIの暗槓・加槓チェック
-                opps_ai = self._get_opponents_info(seat)
-                has_riichi_threat = any(opp.get("is_riichi", False) for opp in opps_ai)
-                kan_dec = decide_ai_self_kan(
-                    hand136=self.hands[seat],
-                    melds=self.melds[seat],
-                    is_riichi=self.is_riichi[seat],
-                    has_riichi_threat=has_riichi_threat,
-                    remaining_tiles=len(self.live_wall),
-                    kan_count=self.kan_count,
-                    ai_style=self.seat_ai_styles.get(seat, "balanced"),
+        # AI (seat 1..3) の手番
+        if self.last_drawn_tile is not None:
+            win_res = self._can_win_on_tile(seat, self.last_drawn_tile, is_tsumo=True)
+            if win_res:
+                self._finish_round_by_win(
+                    winner_seat=seat,
+                    loser_seat=None,
+                    win_tile136=self.last_drawn_tile,
+                    win_res=win_res,
+                    is_tsumo=True,
                 )
+                return False
+
+            # リーチ中で暗槓不可の場合はツモ切り確定なので推論をスキップして高速化
+            riichi_locked = (
+                self.is_riichi[seat]
+                and not (
+                    self.kan_count < 4
+                    and len(self.live_wall) > 0
+                    and self._can_riichi_ankan(seat, self.last_drawn_tile // 4)
+                )
+            )
+            if riichi_locked:
+                miai_ai = None
+                kan_dec = None
+            else:
+                # AIの暗槓・加槓チェック（MIAI優先・非対応時フォールバック）
+                miai_ai = self._eval_seat_with_miai(seat, with_outcome=False)
+                kan_dec = None
+                if miai_ai and miai_ai.get("acted"):
+                    reply_mj = miai_ai.get("reply") or {}
+                    rtype = reply_mj.get("type", "")
+                    if rtype == "ankan":
+                        cons = reply_mj.get("consumed") or []
+                        t34_k = mjai_to_tile34_aka(cons[0])[0] if cons else -1
+                        if t34_k >= 0:
+                            kan_dec = {"kan_type": "ankan", "tile34": t34_k}
+                    elif rtype == "kakan":
+                        t34_k = mjai_to_tile34_aka(reply_mj.get("pai", ""))[0]
+                        if t34_k >= 0:
+                            kan_dec = {"kan_type": "kakan", "tile34": t34_k}
+                else:
+                    opps_ai = self._get_opponents_info(seat)
+                    has_riichi_threat = any(opp.get("is_riichi", False) for opp in opps_ai)
+                    kan_dec = decide_ai_self_kan(
+                        hand136=self.hands[seat],
+                        melds=self.melds[seat],
+                        is_riichi=self.is_riichi[seat],
+                        has_riichi_threat=has_riichi_threat,
+                        remaining_tiles=len(self.live_wall),
+                        kan_count=self.kan_count,
+                        ai_style=self.seat_ai_styles.get(seat, "miai_b"),
+                    )
                 if kan_dec:
                     if kan_dec["kan_type"] == "ankan" and self.is_riichi[seat] and not self._can_riichi_ankan(seat, kan_dec["tile34"]):
                         kan_dec = None
                 if kan_dec:
                     if not self._execute_ai_self_kan(seat, kan_dec["kan_type"], kan_dec["tile34"]):
-                        return
-                    continue
+                        return False
+                    return True
+        else:
+            miai_ai = self._eval_seat_with_miai(seat, with_outcome=False)
 
-            if self.is_riichi[seat] and self.last_drawn_tile is not None:
-                discard_tid = self.last_drawn_tile
-                declare_riichi = False
-            else:
+        if self.is_riichi[seat] and self.last_drawn_tile is not None:
+            discard_tid = self.last_drawn_tile
+            declare_riichi = False
+        else:
+            discard_tid = None
+            declare_riichi = False
+            if miai_ai and miai_ai.get("acted"):
+                # MIAI の最善打牌（またはリーチ打牌）を採用
+                disc_acts = [
+                    a for a in (miai_ai.get("actions") or [])
+                    if a.get("mjai", {}).get("type") in ("dahai", "reach_dahai")
+                ]
+                if disc_acts:
+                    best_act = max(disc_acts, key=lambda x: x["prob"])
+                    mj = best_act["mjai"]
+                    picked_tid = self._pick_hand_tile_for_mjai(
+                        seat, mj.get("pai", ""), prefer_tsumogiri=bool(mj.get("tsumogiri", False))
+                    )
+                    if picked_tid is not None:
+                        discard_tid = picked_tid
+                        if mj.get("type") == "reach_dahai":
+                            can_r = (
+                                not self.is_riichi[seat]
+                                and self._is_menzen(seat)
+                                and self.scores[seat] >= 1000
+                                and len(self.live_wall) >= 4
+                            )
+                            if can_r:
+                                rem_h = [t for t in self.hands[seat] if t != discard_tid]
+                                rem_c34 = tiles136_to_counts34(rem_h)
+                                if calculate_shanten(rem_c34, len(self.melds[seat])) == 0:
+                                    uk_chk = get_ukeire_for_13_tiles(rem_c34, melds_count=len(self.melds[seat]))
+                                    if uk_chk["total_count"] > 0:
+                                        declare_riichi = True
+
+            if discard_tid is None:
                 ai_eval = evaluate_hand_with_ai(
                     tiles136=self.hands[seat],
                     dora_indicators136=self.dora_indicators,
@@ -939,8 +1094,10 @@ class LocalMatchGame:
                     melds_count=len(self.melds[seat]),
                     open_melds=self.melds[seat],
                     score_situation=self._infer_score_situation(seat),
-                    ai_style=self.seat_ai_styles.get(seat, "balanced"),
+                    ai_style=self.seat_ai_styles.get(seat, "miai_b"),
                     rule_profile=self.rule_profile,
+                    miai_result=miai_ai,
+                    use_miai=False,
                 )
                 best_cand = ai_eval["best_choice"]
                 discard_tid = best_cand["tile"]["id"] if best_cand else self.hands[seat][-1]
@@ -955,25 +1112,206 @@ class LocalMatchGame:
                     and bool(ai_eval.get("riichi_advice", {}).get("recommend_riichi", False))
                 )
 
-            self._execute_discard(seat, discard_tid, declare_riichi)
-            if self.phase in ("round_end", "wait_user_call"):
+        self._execute_discard(seat, discard_tid, declare_riichi)
+        return self.phase not in ("round_end", "wait_user_call")
+
+    def _advance_until_user_action(self) -> None:
+        safety_counter = 0
+        while self.phase not in ("round_end", "wait_user_discard", "wait_user_call") and safety_counter < 240:
+            safety_counter += 1
+            if not self._step_one_ai_turn():
                 return
+
+    async def precompute_coach_async(self) -> None:
+        """ブラウザ WebGPU 有効時、ユーザー座席 (seat 0) のコーチ推論を非同期実行してキャッシュする"""
+        if not is_webgpu_active() or self.current_round_paifu is None:
+            return
+        _, bot_id = rule_profile_to_miai_bot(self.rule_profile)
+        east_only = (self.match_mode == "tonpu")
+        if self.phase == "wait_user_discard" and len(self.hands[0]) % 3 == 2:
+            self_kan_opts = self._get_user_self_kan_options()
+            if not self.is_riichi[0] or self_kan_opts:
+                await precompute_seat_webgpu(self.current_round_paifu, 0, bot_id, east_only, with_outcome=True)
+        elif self.phase == "wait_user_call" and self.pending_call_options:
+            pcall = self.pending_call_options
+            if pcall.get("can_pon") or pcall.get("can_chi") or pcall.get("can_kan"):
+                await precompute_seat_webgpu(self.current_round_paifu, 0, bot_id, east_only, with_outcome=True)
+
+    async def _advance_until_user_action_async(self) -> None:
+        """ブラウザ WebGPU 有効時、各 AI 座席の推論を WebGPU で事前実行しながら進行する"""
+        safety_counter = 0
+        east_only = (self.match_mode == "tonpu")
+        while self.phase not in ("round_end", "wait_user_discard", "wait_user_call") and safety_counter < 240:
+            safety_counter += 1
+            seat = self.current_turn_seat
+            if seat != 0 and is_webgpu_active() and self.current_round_paifu is not None:
+                riichi_locked = (
+                    self.is_riichi[seat]
+                    and self.last_drawn_tile is not None
+                    and not (
+                        self.kan_count < 4
+                        and len(self.live_wall) > 0
+                        and self._can_riichi_ankan(seat, self.last_drawn_tile // 4)
+                    )
+                )
+                if not riichi_locked:
+                    _, bot_id = ai_style_to_miai_bot(self.seat_ai_styles.get(seat, "miai_b"), self.rule_profile)
+                    await precompute_seat_webgpu(self.current_round_paifu, seat, bot_id, east_only, with_outcome=False)
+            if not self._step_one_ai_turn():
+                return
+
+    async def start_new_round_async(
+        self,
+        reset_match: bool = False,
+        match_mode: Optional[str] = None,
+        starting_wind: Optional[str] = None,
+        rule_profile: Optional[str] = None,
+        yakuman_mode: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        self.start_new_round(
+            reset_match=reset_match,
+            match_mode=match_mode,
+            starting_wind=starting_wind,
+            rule_profile=rule_profile,
+            yakuman_mode=yakuman_mode,
+            _auto_advance=False,
+        )
+        await self._advance_until_user_action_async()
+        await self.precompute_coach_async()
+        return self.get_public_state()
+
+    async def get_public_state_async(self) -> Dict[str, Any]:
+        await self.precompute_coach_async()
+        return self.get_public_state()
+
+    async def user_discard_async(self, tile_id: int, declare_riichi: bool = False) -> Dict[str, Any]:
+        await self.precompute_coach_async()
+        self.user_discard(tile_id=tile_id, declare_riichi=declare_riichi, _auto_advance=False)
+        if self.phase == "playing":
+            await self._advance_until_user_action_async()
+        await self.precompute_coach_async()
+        return self.get_public_state()
+
+    async def user_call_action_async(self, action: str, meld_tile_ids: Optional[List[int]] = None) -> Dict[str, Any]:
+        await self.precompute_coach_async()
+        self.user_call_action(action=action, meld_tile_ids=meld_tile_ids, _auto_advance=False)
+        if self.phase == "playing":
+            await self._advance_until_user_action_async()
+        await self.precompute_coach_async()
+        return self.get_public_state()
+
+    def _can_seat_pon_or_kan(self, seat: int, discard_tid: int) -> bool:
+        t34 = discard_tid // 4
+        return sum(1 for t in self.hands[seat] if (t // 4) == t34) >= 2
+
+    def _can_seat_chi(self, seat: int, discard_tid: int) -> bool:
+        t34 = discard_tid // 4
+        if t34 >= 27:
+            return False
+        base = (t34 // 9) * 9
+        n = t34 % 9
+        h34 = tiles136_to_counts34(self.hands[seat])
+        if n >= 2 and h34[base + n - 2] > 0 and h34[base + n - 1] > 0:
+            return True
+        if 1 <= n <= 7 and h34[base + n - 1] > 0 and h34[base + n + 1] > 0:
+            return True
+        if n <= 6 and h34[base + n + 1] > 0 and h34[base + n + 2] > 0:
+            return True
+        return False
+
+    def _execute_ai_daiminkan(
+        self,
+        ai_seat: int,
+        from_seat: int,
+        discard_tid: int,
+        meld_tile_ids: List[int],
+    ) -> bool:
+        if len(self.live_wall) == 0 or self.kan_count >= 4:
+            return False
+        actual_consumed: List[int] = []
+        for tid in meld_tile_ids:
+            if tid in self.hands[ai_seat]:
+                self.hands[ai_seat].remove(tid)
+                actual_consumed.append(tid)
+        if len(actual_consumed) != 3:
+            self.hands[ai_seat].extend(actual_consumed)
+            self.hands[ai_seat].sort()
+            return False
+        if self.discards[from_seat]:
+            self.discards[from_seat][-1]["called"] = True
+            called_d_idx = len(self.discards[from_seat]) - 1
+        else:
+            called_d_idx = -1
+        meld_tiles = sorted(actual_consumed + [discard_tid])
+        self.melds[ai_seat].append({
+            "type": "daiminkan",
+            "opened": True,
+            "tiles": [tile136_to_dict(t) for t in meld_tiles],
+            "called_tile": tile136_to_dict(discard_tid),
+            "from_seat": from_seat,
+            "from_rel": (from_seat - ai_seat) % 4,
+        })
+        self._record_paifu_event({
+            "type": "daiminkan",
+            "seat": ai_seat,
+            "from_seat": from_seat,
+            "called_tile136": discard_tid,
+            "consumed_tiles136": actual_consumed,
+        })
+        t_dict = tile136_to_dict(discard_tid)
+        self.action_logs.append(f"🔥 {self.player_names[ai_seat]} が {t_dict['name']} を大明槓！")
+        self.step_events.append({
+            "type": "meld",
+            "meld_type": "daiminkan",
+            "seat": ai_seat,
+            "from_seat": from_seat,
+            "called_discard_index": called_d_idx,
+            "player_name": self.player_names[ai_seat],
+            "tile": t_dict,
+            "meld_index": len(self.melds[ai_seat]) - 1,
+            "remaining_tiles_after": len(self.live_wall),
+        })
+        self.current_turn_seat = ai_seat
+        self._reveal_new_dora()
+        if self._draw_tile(ai_seat, is_rinshan=True):
+            self.phase = "playing"
+        return True
 
     def _check_ai_meld_calls(self, discard_tid: int, from_seat: int) -> bool:
         """
-        他家AI（seat 1..3）がポンまたはチーを行うか判定し、鳴いた場合は状態を更新して True を返す
-        （優先順位: ポン ＞ チー）
+        他家AI（seat 1..3）がポン・大明槓またはチーを行うか判定し、鳴いた場合は状態を更新して True を返す
+        （優先順位: ポン・大明槓 ＞ チー）
         """
         if len(self.live_wall) < 4:
             return False
 
+        use_miai = is_miai_available()
         vis34 = self._get_visible34()
 
-        # 1. AIのポンチェック
+        # 1. AIのポン・大明槓チェック
         for offset in range(1, 4):
             ai_seat = (from_seat + offset) % 4
             if ai_seat == 0 or self.is_riichi[ai_seat]:
                 continue
+            if not self._can_seat_pon_or_kan(ai_seat, discard_tid):
+                continue
+            if use_miai:
+                miai_call = self._eval_seat_with_miai(ai_seat, with_outcome=False)
+                if miai_call and miai_call.get("acted"):
+                    rep = miai_call.get("reply") or {}
+                    rtype = rep.get("type", "")
+                    if rtype == "pon":
+                        c_ids = self._match_consumed_tiles_in_hand(ai_seat, rep.get("consumed") or [])
+                        if c_ids and len(c_ids) == 2:
+                            self._execute_ai_meld(ai_seat, from_seat, discard_tid, "pon", c_ids)
+                            return True
+                    elif rtype == "daiminkan" and self.kan_count < 4:
+                        c_ids = self._match_consumed_tiles_in_hand(ai_seat, rep.get("consumed") or [])
+                        if c_ids and len(c_ids) == 3:
+                            if self._execute_ai_daiminkan(ai_seat, from_seat, discard_tid, c_ids):
+                                return True
+                    continue
+
             rel = (from_seat - ai_seat) % 4
             opps_ai = self._get_opponents_info(ai_seat)
             has_riichi = any(o.get("is_riichi", False) for o in opps_ai)
@@ -989,7 +1327,7 @@ class LocalMatchGame:
                 visible34=vis34,
                 has_riichi_threat=has_riichi,
                 score_situation=self._infer_score_situation(ai_seat),
-                ai_style=self.seat_ai_styles.get(ai_seat, "balanced"),
+                ai_style=self.seat_ai_styles.get(ai_seat, "miai_b"),
                 rule_profile=self.rule_profile,
             )
             if decision and decision["type"] == "pon":
@@ -998,7 +1336,18 @@ class LocalMatchGame:
 
         # 2. AIのチーチェック（直後の下家AIのみ）
         next_seat = (from_seat + 1) % 4
-        if next_seat != 0 and not self.is_riichi[next_seat]:
+        if next_seat != 0 and not self.is_riichi[next_seat] and self._can_seat_chi(next_seat, discard_tid):
+            if use_miai:
+                miai_call = self._eval_seat_with_miai(next_seat, with_outcome=False)
+                if miai_call and miai_call.get("acted"):
+                    rep = miai_call.get("reply") or {}
+                    if rep.get("type") == "chi":
+                        c_ids = self._match_consumed_tiles_in_hand(next_seat, rep.get("consumed") or [])
+                        if c_ids and len(c_ids) == 2:
+                            self._execute_ai_meld(next_seat, from_seat, discard_tid, "chi", c_ids)
+                            return True
+                    return False
+
             opps_ai = self._get_opponents_info(next_seat)
             has_riichi = any(o.get("is_riichi", False) for o in opps_ai)
             decision = decide_ai_meld_call(
@@ -1013,7 +1362,7 @@ class LocalMatchGame:
                 visible34=vis34,
                 has_riichi_threat=has_riichi,
                 score_situation=self._infer_score_situation(next_seat),
-                ai_style=self.seat_ai_styles.get(next_seat, "balanced"),
+                ai_style=self.seat_ai_styles.get(next_seat, "miai_b"),
                 rule_profile=self.rule_profile,
             )
             if decision and decision["type"] == "chi":
@@ -1340,14 +1689,15 @@ class LocalMatchGame:
         self.phase = "wait_user_discard"
         return self.get_public_state()
 
-    def user_discard(self, tile_id: int, declare_riichi: bool = False) -> Dict[str, Any]:
+    def user_discard(self, tile_id: int, declare_riichi: bool = False, _auto_advance: bool = True) -> Dict[str, Any]:
         if self.phase != "wait_user_discard":
-            return self.get_public_state()
+            return self.get_public_state() if _auto_advance else {}
 
         self.step_events = []
 
         opps = self._get_opponents_info(0)
         has_threat = any(opp.get("is_riichi", False) or len(opp.get("melds", [])) >= 2 for opp in opps)
+        miai_coach = self._eval_seat_with_miai(0, with_outcome=True)
         ai_before = evaluate_hand_with_ai(
             tiles136=self.hands[0],
             dora_indicators136=self.dora_indicators,
@@ -1360,6 +1710,8 @@ class LocalMatchGame:
             open_melds=self.melds[0],
             score_situation=self._infer_score_situation(0),
             rule_profile=self.rule_profile,
+            miai_result=miai_coach,
+            from_live_session=(miai_coach is not None),
         )
         best_c = ai_before.get("best_choice")
         chosen_t34 = tile_id // 4
@@ -1457,6 +1809,8 @@ class LocalMatchGame:
             self.user_turn_reviews.append(review_entry)
 
         self._execute_discard(0, tile_id, declare_riichi)
+        if not _auto_advance:
+            return {}
         if self.phase == "playing":
             self._advance_until_user_action()
         return self.get_public_state()
@@ -1476,9 +1830,9 @@ class LocalMatchGame:
             )
         return self.get_public_state()
 
-    def user_call_action(self, action: str, meld_tile_ids: Optional[List[int]] = None) -> Dict[str, Any]:
+    def user_call_action(self, action: str, meld_tile_ids: Optional[List[int]] = None, _auto_advance: bool = True) -> Dict[str, Any]:
         if self.phase != "wait_user_call" or self.last_discard_tile is None or self.last_discard_seat is None:
-            return self.get_public_state()
+            return self.get_public_state() if _auto_advance else {}
 
         self.step_events = []
         discard_tid = self.last_discard_tile
@@ -1493,6 +1847,7 @@ class LocalMatchGame:
             rel = (from_seat - 0) % 4
             opps_for_user = self._get_opponents_info(0)
             has_riichi_threat = any(o.get("is_riichi", False) for o in opps_for_user)
+            miai_call_coach = self._eval_seat_with_miai(0, with_outcome=True)
             call_eval = evaluate_meld_options_for_coach(
                 hand136=self.hands[0],
                 melds=self.melds[0],
@@ -1507,6 +1862,7 @@ class LocalMatchGame:
                 has_riichi_threat=has_riichi_threat,
                 score_situation=self._infer_score_situation(0),
                 rule_profile=self.rule_profile,
+                miai_result=miai_call_coach,
             )
             opts = call_eval.get("options", [])
             best_opt = opts[0] if opts else None
@@ -1542,6 +1898,7 @@ class LocalMatchGame:
                 visible34=self._get_visible34(),
                 has_riichi_threat=has_riichi_threat,
                 score_situation=self._infer_score_situation(0),
+                miai_result=miai_call_coach,
             )
             meld_rev.update({
                 "kind": "meld",
@@ -1681,14 +2038,18 @@ class LocalMatchGame:
 
         # ユーザーがスルーした後、他家AIがポン・チーするかチェック
         if self._check_ai_meld_calls(discard_tid, from_seat=from_seat):
+            if not _auto_advance:
+                return {}
             self._advance_until_user_action()
             return self.get_public_state()
 
         next_seat = (from_seat + 1) % 4
         if self._draw_tile(next_seat):
             self.phase = "playing"
+            if not _auto_advance:
+                return {}
             self._advance_until_user_action()
-        return self.get_public_state()
+        return self.get_public_state() if _auto_advance else {}
 
     def _finalize_round_progression(self, is_renchan: bool, is_draw: bool) -> None:
         """局終了後の連荘・次局進行・東風戦/半荘戦の終局判定＆牌譜保存を行う"""
@@ -2086,6 +2447,21 @@ class LocalMatchGame:
         riichi_discard_ids: List[int] = []
         self_kan_options: List[Dict[str, Any]] = []
 
+        if self.phase == "wait_user_discard":
+            if self.last_drawn_tile is not None:
+                win_check = self._can_win_on_tile(0, self.last_drawn_tile, is_tsumo=True)
+                can_tsumo = (win_check is not None)
+            self_kan_options = self._get_user_self_kan_options()
+
+        need_miai_coach = (
+            self.phase == "wait_user_discard"
+            and len(self.hands[0]) % 3 == 2
+            and (not self.is_riichi[0] or bool(self_kan_options))
+        )
+        miai_coach: Optional[Dict[str, Any]] = None
+        if need_miai_coach:
+            miai_coach = self._eval_seat_with_miai(0, with_outcome=True)
+
         coach_analysis = evaluate_hand_with_ai(
             tiles136=self.hands[0],
             dora_indicators136=self.dora_indicators,
@@ -2098,15 +2474,12 @@ class LocalMatchGame:
             open_melds=self.melds[0],
             score_situation=self._infer_score_situation(0),
             rule_profile=self.rule_profile,
+            miai_result=miai_coach,
+            use_miai=need_miai_coach,
+            from_live_session=(miai_coach is not None),
         )
 
         if self.phase == "wait_user_discard":
-            if self.last_drawn_tile is not None:
-                win_check = self._can_win_on_tile(0, self.last_drawn_tile, is_tsumo=True)
-                can_tsumo = (win_check is not None)
-
-            self_kan_options = self._get_user_self_kan_options()
-
             if not self.is_riichi[0] and self._is_menzen(0) and self.scores[0] >= 1000 and len(self.live_wall) >= 4:
                 for c in coach_analysis.get("candidates", []):
                     if c["shanten_after"] == 0 and c["ukeire_count"] > 0:
@@ -2121,6 +2494,7 @@ class LocalMatchGame:
             pcall = self.pending_call_options
             if pcall.get("can_pon") or pcall.get("can_chi") or pcall.get("can_kan"):
                 from_rel = (int(pcall.get("from_seat", 1)) - 0) % 4
+                miai_call_coach = self._eval_seat_with_miai(0, with_outcome=True)
                 call_coach_analysis = evaluate_meld_options_for_coach(
                     hand136=self.hands[0],
                     melds=self.melds[0],
@@ -2135,6 +2509,7 @@ class LocalMatchGame:
                     has_riichi_threat=has_riichi_threat,
                     score_situation=self._infer_score_situation(0),
                     rule_profile=self.rule_profile,
+                    miai_result=miai_call_coach,
                 )
         elif self.phase == "wait_user_discard" and self_kan_options:
             call_coach_analysis = evaluate_self_kan_for_coach(
@@ -2145,6 +2520,7 @@ class LocalMatchGame:
                 has_riichi_threat=has_riichi_threat,
                 remaining_tiles=len(self.live_wall),
                 kan_count=self.kan_count,
+                miai_result=miai_coach,
             )
 
         round_label = self._round_label_from_index(self.kyoku_index)
@@ -2211,6 +2587,7 @@ class LocalMatchGame:
             "coach_analysis": coach_analysis,
             "call_coach_analysis": call_coach_analysis,
             "ai_catalog": list(AI_CHARACTER_CATALOG.values()),
+            "ai_engine": get_miai_status(),
             "seat_ai_styles": {str(k): v for k, v in self.seat_ai_styles.items()},
             "round_result": self.round_result,
             "ai_match_rate": ai_match_rate,

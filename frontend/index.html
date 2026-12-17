@@ -31,8 +31,11 @@
       <div class="pyodide-progress-track">
         <div id="pyodide-boot-bar" class="pyodide-progress-bar" style="width: 8%;"></div>
       </div>
-      <p class="pyodide-boot-note">初回のみ数秒かかります（2回目以降はキャッシュにより高速起動します）</p>
-      <button type="button" id="pyodide-boot-retry" class="btn btn-primary hidden" style="margin-top:12px;">🔄 再読み込みしてリトライ</button>
+      <p class="pyodide-boot-note">初回のみ MIAI 4麻モデル (51.5MB) を端末へ保存します（2回目以降はオフライン即起動）</p>
+      <div style="display:flex; gap:8px; justify-content:center; flex-wrap:wrap; margin-top:12px;">
+        <button type="button" id="pyodide-boot-retry" class="btn btn-primary hidden">🔄 再読み込みしてリトライ</button>
+        <button type="button" id="pyodide-boot-skip-miai" class="btn btn-outline hidden">⚡ 軽量AIで今すぐ起動</button>
+      </div>
     </div>
   </div>
 
@@ -40,7 +43,7 @@
     <div class="brand">
       <span class="brand-icon">🀄</span>
       <div>
-        <h1>雀神スタジオ <span class="badge-local">Local AI Engine (Aegis-MJ)</span></h1>
+        <h1>雀神スタジオ <span class="badge-local" id="ai-engine-badge">MIAI Engine (Mikiri)</span></h1>
         <p class="subtitle">雀魂ルール準拠 ・ ローカルAI対局＆リアルタイム検討 ・ 実戦何切る ・ 牌効率解析</p>
       </div>
     </div>
@@ -314,26 +317,29 @@
               <span class="ai-lineup-title">🤖 対戦AI:</span>
               <label class="ai-seat-select-label">下家:
                 <select id="select-ai-seat-1" class="select-input ai-seat-select">
-                  <option value="speed_furo">颯 (速攻・副露)</option>
-                  <option value="balanced">凛 (バランス)</option>
-                  <option value="value_menzen">巌 (門前・高打点)</option>
+                  <option value="miai_a">MIAI-A (トップ取り)</option>
+                  <option value="miai_b">MIAI-B (バランス)</option>
+                  <option value="miai_c">MIAI-C (ラス回避)</option>
+                  <option value="miai_h">MIAI-H (ラス回避・H)</option>
                 </select>
               </label>
               <label class="ai-seat-select-label">対家:
                 <select id="select-ai-seat-2" class="select-input ai-seat-select">
-                  <option value="speed_furo">颯 (速攻・副露)</option>
-                  <option value="balanced">凛 (バランス)</option>
-                  <option value="value_menzen">巌 (門前・高打点)</option>
+                  <option value="miai_a">MIAI-A (トップ取り)</option>
+                  <option value="miai_b">MIAI-B (バランス)</option>
+                  <option value="miai_c">MIAI-C (ラス回避)</option>
+                  <option value="miai_h">MIAI-H (ラス回避・H)</option>
                 </select>
               </label>
               <label class="ai-seat-select-label">上家:
                 <select id="select-ai-seat-3" class="select-input ai-seat-select">
-                  <option value="speed_furo">颯 (速攻・副露)</option>
-                  <option value="balanced">凛 (バランス)</option>
-                  <option value="value_menzen">巌 (門前・高打点)</option>
+                  <option value="miai_a">MIAI-A (トップ取り)</option>
+                  <option value="miai_b">MIAI-B (バランス)</option>
+                  <option value="miai_c">MIAI-C (ラス回避)</option>
+                  <option value="miai_h">MIAI-H (ラス回避・H)</option>
                 </select>
               </label>
-              <button type="button" id="btn-shuffle-ai-opponents" class="btn btn-outline btn-xs" title="3種類のAIをランダムに席替えします">🎲 ランダム配置</button>
+              <button type="button" id="btn-shuffle-ai-opponents" class="btn btn-outline btn-xs" title="MIAI各モデルをランダムに席替えします">🎲 ランダム配置</button>
             </div>
             <div class="toolbar-right" style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
               <label style="font-size:0.82rem; color:#cbd5e1; display:flex; align-items:center; gap:6px;">
@@ -365,7 +371,7 @@
             <div class="seat-edge seat-top" id="seat-2">
               <div class="player-header player-header-clickable" data-seat="2" title="タップでプレイヤー詳細を表示">
                 <span class="wind-badge" id="p2-wind">西</span>
-                <span class="player-name" id="p2-name">AI 雀神・凛 (対家)</span>
+                <span class="player-name" id="p2-name">MIAI-B (対家)</span>
                 <span class="player-score" id="p2-score">25,000</span>
                 <span class="riichi-pill hidden" id="p2-riichi">立直</span>
                 <span class="action-toast hidden" id="p2-toast"></span>
@@ -381,7 +387,7 @@
               <div class="seat-edge seat-left" id="seat-3">
                 <div class="player-header vertical-header player-header-clickable" data-seat="3" title="タップでプレイヤー詳細を表示">
                   <span class="wind-badge" id="p3-wind">北</span>
-                  <span class="player-name" id="p3-name">AI 雀神・巌 (上家)</span>
+                  <span class="player-name" id="p3-name">MIAI-A (上家)</span>
                   <span class="player-score" id="p3-score">25,000</span>
                   <span class="riichi-pill hidden" id="p3-riichi">立直</span>
                   <span class="action-toast hidden" id="p3-toast"></span>
@@ -467,7 +473,7 @@
                 </div>
                 <div class="player-header vertical-header player-header-clickable" data-seat="1" title="タップでプレイヤー詳細を表示">
                   <span class="wind-badge" id="p1-wind">南</span>
-                  <span class="player-name" id="p1-name">AI 雀神・颯 (下家)</span>
+                  <span class="player-name" id="p1-name">MIAI-C (下家)</span>
                   <span class="player-score" id="p1-score">25,000</span>
                   <span class="riichi-pill hidden" id="p1-riichi">立直</span>
                   <span class="action-toast hidden" id="p1-toast"></span>
@@ -523,7 +529,7 @@
         <aside class="coach-sidebar" id="match-coach-sidebar">
           <div class="panel-card">
             <div class="panel-header">
-              <h3>🤖 リアルタイムAI検討 (Aegis-MJ)</h3>
+              <h3 id="coach-engine-title">🤖 リアルタイムAI検討 (MIAI)</h3>
               <div style="display:flex; align-items:center; gap:6px;">
                 <span class="turn-pill" id="coach-turn-pill">1巡目</span>
                 <button type="button" id="btn-close-mobile-coach" class="btn btn-outline btn-xs mobile-only-close">✕ 閉じる</button>

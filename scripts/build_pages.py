@@ -22,7 +22,9 @@ import mahjong
 ROOT_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = ROOT_DIR / "frontend"
 BACKEND_DIR = ROOT_DIR / "backend"
+MIAI_RUNTIME_DIR = ROOT_DIR / "miai_runtime"
 DIST_DIR = ROOT_DIR / "dist"
+MIAI_4P_MODEL_NAME = "riichi-4p-2612.safetensors"
 
 
 def add_python_package_to_zip(zf: zipfile.ZipFile, pkg_dir: Path, arc_prefix: str) -> int:
@@ -78,6 +80,23 @@ def build() -> None:
         api_js = re.sub(r"\?v=[A-Za-z0-9_-]+", f"?v={build_ver}", api_js)
         api_client_path.write_text(api_js, encoding="utf-8")
 
+    worker_path = DIST_DIR / "pyodide_worker.js"
+    if worker_path.exists():
+        worker_js = worker_path.read_text(encoding="utf-8")
+        worker_js = re.sub(r"\?v=[A-Za-z0-9_-]+", f"?v={build_ver}", worker_js)
+        worker_path.write_text(worker_js, encoding="utf-8")
+
+    # 2.4. MIAI 4人麻雀モデル重みを dist/miai/ へ配置（GitHub Pages 同一オリジン配信・CORS回避）
+    miai_model_src = MIAI_RUNTIME_DIR / MIAI_4P_MODEL_NAME
+    miai_model_dst = DIST_DIR / "miai" / MIAI_4P_MODEL_NAME
+    miai_model_mb = 0.0
+    if miai_model_src.exists():
+        miai_model_dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(miai_model_src, miai_model_dst)
+        miai_model_mb = miai_model_dst.stat().st_size / (1024.0 * 1024.0)
+    else:
+        print(f"[build_pages] WARNING: {miai_model_src} が見つからないため、MIAIモデル未同梱でビルドします。")
+
     # 2.5. アプリ内自動更新チェック用の version.json を生成
     version_path = DIST_DIR / "version.json"
     version_path.write_text(
@@ -97,8 +116,11 @@ def build() -> None:
     (DIST_DIR / ".nojekyll").write_text("", encoding="utf-8")
 
     size_kb = bundle_path.stat().st_size / 1024.0
+    wasm_path = DIST_DIR / "miai_web" / "mikiri.wasm"
+    wasm_kb = wasm_path.stat().st_size / 1024.0 if wasm_path.exists() else 0.0
     print(f"[build_pages] Built static site in: {DIST_DIR}")
     print(f"[build_pages] py_bundle.zip: {size_kb:.1f} KB (backend: {backend_count} files, mahjong: {mahjong_count} files)")
+    print(f"[build_pages] mikiri.wasm: {wasm_kb:.1f} KB, MIAI 4P model: {miai_model_mb:.1f} MB")
 
 
 if __name__ == "__main__":

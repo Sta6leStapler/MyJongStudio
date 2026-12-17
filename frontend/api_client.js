@@ -116,11 +116,12 @@
   }
 
   // ---------- 起動ローディングオーバーレイ制御 ----------
-  function updateBootOverlay(percent, message, isError = false) {
+  function updateBootOverlay(percent, message, isError = false, showSkipMiai = false) {
     const overlay = document.getElementById("pyodide-boot-overlay");
     const bar = document.getElementById("pyodide-boot-bar");
     const text = document.getElementById("pyodide-boot-status");
     const retryBtn = document.getElementById("pyodide-boot-retry");
+    const skipBtn = document.getElementById("pyodide-boot-skip-miai");
     if (!overlay) return;
     overlay.classList.remove("hidden");
     if (bar && typeof percent === "number") {
@@ -133,24 +134,50 @@
     if (retryBtn) {
       retryBtn.classList.toggle("hidden", !isError);
     }
+    if (skipBtn) {
+      skipBtn.classList.toggle("hidden", !(showSkipMiai || isError));
+    }
   }
 
-  function hideBootOverlay() {
+  function applyAiStatusBadge(aiStatus) {
+    const badge = document.getElementById("ai-engine-badge") || document.querySelector(".badge-local");
+    const coachTitle = document.getElementById("coach-engine-title");
+    if (aiStatus && aiStatus.available) {
+      const isGpu = aiStatus.backend === "webgpu";
+      const shortLabel = isGpu ? "MIAI (WebGPU)" : "MIAI (WASM)";
+      if (badge) {
+        badge.textContent = aiStatus.engine || shortLabel;
+        badge.title = isGpu
+          ? "端末のWebGPU（GPU）でMIAI 4麻モデルをオフライン推論中"
+          : "端末のWASM SIMD128（CPU）でMIAI 4麻モデルをオフライン推論中";
+      }
+      if (coachTitle) {
+        coachTitle.textContent = `🤖 リアルタイムAI検討 (${shortLabel})`;
+      }
+    } else {
+      if (badge) {
+        badge.textContent = "Browser AI (Fallback)";
+        badge.title = "軽量ブラウザ内AIエンジンでオフライン計算中";
+      }
+      if (coachTitle) {
+        coachTitle.textContent = "🤖 リアルタイムAI検討 (Fallback)";
+      }
+    }
+  }
+
+  function hideBootOverlay(aiStatus) {
     const overlay = document.getElementById("pyodide-boot-overlay");
     if (overlay) {
       overlay.classList.add("hidden");
     }
-    const badge = document.querySelector(".badge-local");
-    if (badge) {
-      badge.textContent = "Browser AI (Pyodide WASM)";
-      badge.title = "GitHub Pages / ブラウザ内Pythonエンジンでオフライン計算中";
-    }
+    applyAiStatusBadge(aiStatus);
   }
 
-  // ---------- Pyodide Web Worker 管理 ----------
+  // ---------- Pyodide + MIAI Web Worker 管理 ----------
   let worker = null;
   let readyPromise = null;
   let reqSeq = 1;
+  let miaiEnabledForSession = params.get("miai") !== "0";
   const pendingMap = new Map();
 
   function getRelativeAssetUrl(filename) {
@@ -163,7 +190,7 @@
     if (readyPromise) return readyPromise;
 
     readyPromise = (async () => {
-      updateBootOverlay(8, "ブラウザ内AIエンジンの準備を開始しています...");
+      updateBootOverlay(8, "ブラウザ内AIエンジンの準備を開始しています...", false, false);
 
       const savedProgress = localStorage.getItem(PROGRESS_STORAGE_KEY);
       const savedMatchState = localStorage.getItem(MATCH_STATE_STORAGE_KEY);
@@ -172,20 +199,24 @@
 
       const workerUrl = getRelativeAssetUrl("pyodide_worker.js?v=20261216q");
       const bundleUrl = getRelativeAssetUrl("py_bundle.zip?v=20261216q");
+      const miaiModelUrl = getRelativeAssetUrl("miai/riichi-4p-2612.safetensors");
+      const miaiWasmUrl = getRelativeAssetUrl("miai_web/mikiri.mjs?v=20261216q");
+      const miaiWgslUrl = getRelativeAssetUrl("miai_web/mikiri_v1.wgsl?v=20261216q");
 
       await new Promise((resolve, reject) => {
-        worker = new Worker(workerUrl);
+        worker = new Worker(workerUrl, { type: "module" });
 
         worker.onmessage = (event) => {
           const msg = event.data || {};
           if (msg.type === "progress") {
-            updateBootOverlay(msg.percent, msg.message, false);
+            const isMiaiDownload = typeof msg.percent === "number" && msg.percent >= 50 && msg.percent < 99;
+            updateBootOverlay(msg.percent, msg.message, false, isMiaiDownload && miaiEnabledForSession);
           } else if (msg.type === "ready") {
-            hideBootOverlay();
+            hideBootOverlay(msg.aiStatus || null);
             resolve();
           } else if (msg.type === "init_error") {
             const errMsg = msg.error || "Pyodide の起動に失敗しました。";
-            updateBootOverlay(100, `起動エラー: ${errMsg}`, true);
+            updateBootOverlay(100, `起動エラー: ${errMsg}`, true, true);
             reject(new Error(errMsg));
           } else if (msg.type === "api_response") {
             const entry = pendingMap.get(msg.id);
@@ -205,13 +236,17 @@
 
         worker.onerror = (err) => {
           const errMsg = err && err.message ? err.message : "Web Worker の読み込みに失敗しました。";
-          updateBootOverlay(100, `Workerエラー: ${errMsg}`, true);
+          updateBootOverlay(100, `Workerエラー: ${errMsg}`, true, true);
           reject(new Error(errMsg));
         };
 
         worker.postMessage({
           type: "init",
           bundleUrl,
+          miaiModelUrl,
+          miaiWasmUrl,
+          miaiWgslUrl,
+          enableMiai: miaiEnabledForSession,
           progressJson: savedProgress,
           paifuFilesJson,
           matchStateJson: savedMatchState,
@@ -371,6 +406,20 @@
           worker = null;
         }
         readyPromise = null;
+        startWorker().catch(() => {});
+      });
+    }
+
+    const skipMiaiBtn = document.getElementById("pyodide-boot-skip-miai");
+    if (skipMiaiBtn) {
+      skipMiaiBtn.addEventListener("click", () => {
+        miaiEnabledForSession = false;
+        if (worker) {
+          worker.terminate();
+          worker = null;
+        }
+        readyPromise = null;
+        updateBootOverlay(15, "軽量AIモードで起動しています...", false, false);
         startWorker().catch(() => {});
       });
     }

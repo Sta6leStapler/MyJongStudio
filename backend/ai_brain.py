@@ -14,6 +14,15 @@ from backend.engine import (
     calculate_shanten,
     get_ukeire_for_13_tiles,
 )
+from backend.miai_engine import (
+    is_miai_available,
+    evaluate_snapshot_with_miai,
+    tile34_aka_to_tile37,
+    mjai_to_tile34_aka,
+)
+
+# MIAI の 1.0 pt 差を既存 EV ロス尺度 (minor: 10-55, mistake: 55-150, blunder: 150+) へ変換する係数
+MIAI_PT_TO_EV_SCALE = 350.0
 
 # ==================== 評価ルールプロファイル（トップ取り Mリーグ vs ラス回避） ====================
 RULE_PROFILES: Dict[str, Dict[str, Any]] = {
@@ -1001,12 +1010,16 @@ def evaluate_hand_with_ai(
     score_situation: str = "flat",
     ai_style: str = "balanced",
     rule_profile: str = "last_avoid",
+    miai_result: Optional[Dict[str, Any]] = None,
+    use_miai: bool = True,
+    from_live_session: bool = False,
 ) -> Dict:
     """
-    ローカル麻雀AI（Aegis-MJ）による打牌候補の総合評価・推奨度(0〜100%)・6大戦術ポイント解説を生成する
+    麻雀AI（MIAI / Mikiri v2612、非対応環境ではフォールバックエンジン）による
+    打牌候補の総合評価・推奨度(0〜100%)・6大戦術ポイント解説を生成する
     score_situation: 'flat'(平場) | 'leading'(トップ目) | 'trailing'(ラス目) | 'dealer_attack'(親番連荘押し)
-    ai_style: 'balanced' | 'speed_furo' | 'value_menzen'
-    rule_profile: 'last_avoid'(ラス回避・天鳳/雀魂段位戦) | 'top_prize'(トップ取り・Mリーグルール)
+    ai_style: 'miai_a' | 'miai_b' | 'miai_c' | 'miai_h' | 'balanced' | 'speed_furo' | 'value_menzen'
+    rule_profile: 'last_avoid'(ラス回避・MIAI-C) | 'top_prize'(トップ取り・MIAI-A)
     """
     rule_profile = normalize_rule_profile(rule_profile)
     is_top_prize = (rule_profile == "top_prize")
@@ -1744,12 +1757,146 @@ def evaluate_hand_with_ai(
             riichi_advice["riichi_ev_diff"] = ev_diff
             riichi_advice["dama_ev_diff"] = round(-ev_diff, 1)
 
+    # ==================== MIAI (Mikiri v2612) ニューラル推論の適用 ====================
+    active_miai = miai_result
+    if active_miai is None and use_miai and is_miai_available():
+        active_miai = evaluate_snapshot_with_miai(
+            tiles136=tiles136,
+            dora_indicators136=dora_indicators136,
+            visible34=visible34,
+            opponents=opponents,
+            round_wind=round_wind,
+            seat_wind=seat_wind,
+            turn=turn,
+            open_melds=open_melds_list,
+            score_situation=score_situation,
+            ai_style=ai_style,
+            rule_profile=rule_profile,
+        )
+
+    used_miai = False
+    engine_label = "Aegis-MJ (Fallback)"
+    miai_bot_id: Optional[str] = None
+    miai_state_pt: Optional[float] = None
+
+    if active_miai and active_miai.get("discard_by_key") and candidates:
+        d_map = active_miai["discard_by_key"]
+        td_map = active_miai.get("tile_danger_pct") or {}
+        miai_bot_id = active_miai.get("bot_id")
+        miai_state_pt = active_miai.get("state_value_pt")
+
+        # 候補ごとのMIAI生確率と期待ptを取得
+        matched_entries: List[Tuple[Dict[str, Any], Optional[Dict[str, Any]]]] = []
+        prob_sum = 0.0
+        for c in candidates:
+            t34 = int(c["tile"]["tile34"])
+            aka = bool(c["tile"]["aka"])
+            entry = d_map.get((t34, aka))
+            if entry is None:
+                # 同一34種（赤/黒片方のみ）フォールバック
+                entry = d_map.get((t34, not aka))
+            matched_entries.append((c, entry))
+            if entry is not None:
+                prob_sum += float(entry.get("total_prob", 0.0))
+
+        if prob_sum > 1e-12:
+            used_miai = True
+            engine_label = f"MIAI-{miai_bot_id} (Mikiri v2612)" if miai_bot_id else "MIAI (Mikiri v2612)"
+            # 最良期待ptを特定
+            valid_pts = [
+                float(e["best_pt"])
+                for _, e in matched_entries
+                if e is not None and e.get("best_pt") is not None
+            ]
+            best_pt = max(valid_pts) if valid_pts else None
+
+            for c, entry in matched_entries:
+                t34 = int(c["tile"]["tile34"])
+                aka = bool(c["tile"]["aka"])
+                t37 = tile34_aka_to_tile37(t34, aka)
+                if entry is not None:
+                    norm_prob = float(entry["total_prob"]) / prob_sum
+                    c["ai_prob"] = round(norm_prob * 100.0, 1)
+                    cand_pt = entry.get("best_pt")
+                    if cand_pt is not None and best_pt is not None:
+                        pt_val = float(cand_pt)
+                        pt_loss = max(0.0, best_pt - pt_val)
+                        c["miai_pt"] = round(pt_val, 3)
+                        c["miai_pt_loss"] = round(pt_loss, 3)
+                        c["ev_score"] = round(pt_val * MIAI_PT_TO_EV_SCALE, 1)
+                    else:
+                        c["miai_pt"] = None
+                        c["miai_pt_loss"] = None
+                        c["ev_score"] = round(math.log(max(1e-6, norm_prob)) * 45.0, 1)
+                else:
+                    c["ai_prob"] = 0.0
+                    c["miai_pt"] = None
+                    c["miai_pt_loss"] = None
+                    c["ev_score"] = round((best_pt - 2.0) * MIAI_PT_TO_EV_SCALE, 1) if best_pt is not None else -600.0
+
+                # MIAI ニューラル危険度の反映（現物は0.0%維持）
+                if t37 in td_map:
+                    miai_d = float(td_map[t37])
+                    c["safety"]["miai_danger_pct"] = round(miai_d, 1)
+                    if not c["safety"].get("is_genbutsu", False):
+                        if from_live_session:
+                            c["safety"]["danger_pct"] = round(miai_d, 1)
+                        elif threat_count > 0 and miai_d >= 0.5:
+                            c["safety"]["danger_pct"] = round(miai_d, 1)
+
+            candidates.sort(key=lambda x: (-x["ai_prob"], -x["ev_score"]))
+            top_ev = candidates[0]["ev_score"]
+            for idx, c in enumerate(candidates):
+                ev_gap = max(0.0, top_ev - c["ev_score"])
+                c["ai_rating"] = round(max(5.0, min(100.0, 100.0 - ev_gap * 0.35)), 1)
+                c["rank"] = idx + 1
+
+            # MIAI リーチ / ダマ判断で riichi_advice を上書き
+            rs = active_miai.get("riichi_summary")
+            if rs and rs.get("can_riichi"):
+                rec_r = bool(rs["recommend_riichi"])
+                rp_pct = float(rs["riichi_prob"])
+                dp_pct = float(rs["dama_prob"])
+                pt_diff = rs.get("pt_diff")
+                ev_diff = (
+                    round(float(pt_diff) * MIAI_PT_TO_EV_SCALE, 1)
+                    if pt_diff is not None
+                    else round((rp_pct - dp_pct) * 2.5, 1)
+                )
+                bot_tag = f"MIAI-{miai_bot_id}" if miai_bot_id else "MIAI"
+                rp_label = "トップ取り" if is_top_prize else "ラス回避"
+                pt_note = (
+                    f"（期待順位pt差: {pt_diff:+.2f}pt）"
+                    if pt_diff is not None
+                    else ""
+                )
+                if rec_r:
+                    r_reason = (
+                        f"【{bot_tag} / {rp_label}】立直推奨 {rp_pct}% vs ダマ {dp_pct}%{pt_note}。"
+                        "一発・裏ドラおよび他家への牽制効果を含めた局収支でリーチが優位と判定しています。"
+                    )
+                else:
+                    r_reason = (
+                        f"【{bot_tag} / {rp_label}】ダマテン推奨 {dp_pct}% vs 立直 {rp_pct}%{pt_note}。"
+                        "出アガリ率・手変わり・放銃回避リスクのバランスからダマテンが優位と判定しています。"
+                    )
+                riichi_advice = {
+                    "recommend_riichi": rec_r,
+                    "riichi_prob": round(rp_pct, 1),
+                    "dama_prob": round(dp_pct, 1),
+                    "riichi_ev_diff": ev_diff,
+                    "dama_ev_diff": round(-ev_diff, 1),
+                    "miai_pt_diff": pt_diff,
+                    "reason": r_reason,
+                }
+
     commentary = generate_ai_commentary(
         candidates,
         current_shanten,
         has_riichi_threat,
         rule_profile=rule_profile,
         strategy_plan=strategy_plan,
+        miai_bot_id=miai_bot_id if used_miai else None,
     )
     focus_advices = generate_six_focus_advices(
         counts34=counts34,
@@ -1764,6 +1911,9 @@ def evaluate_hand_with_ai(
     )
 
     return {
+        "engine": engine_label,
+        "miai_bot": miai_bot_id if used_miai else None,
+        "miai_state_pt": miai_state_pt if used_miai else None,
         "rule_profile": rule_profile,
         "rule_meta": RULE_PROFILES[rule_profile],
         "current_shanten": current_shanten,
@@ -2160,12 +2310,14 @@ def generate_ai_commentary(
     has_riichi_threat: bool,
     rule_profile: str = "last_avoid",
     strategy_plan: Optional[Dict[str, Any]] = None,
+    miai_bot_id: Optional[str] = None,
 ) -> str:
     if not candidates:
         return "打牌候補がありません。"
 
     rp = normalize_rule_profile(rule_profile)
     rule_prefix = "🏆【トップ取り(Mリーグ)】" if rp == "top_prize" else "🛡️【ラス回避】"
+    ai_name = f"MIAI-{miai_bot_id}" if miai_bot_id else "AI"
     top = candidates[0]
     top_name = top["tile"]["name"]
     uk = top["ukeire_count"]
@@ -2173,7 +2325,7 @@ def generate_ai_commentary(
     shanten_label = "聴牌（テンパイ）" if top["shanten_after"] == 0 else f"{top['shanten_after']}シャンテン"
 
     parts = [
-        f"{rule_prefix} AI最推奨は **打{top_name}**（推奨度 {top['ai_prob']}%）です。"
+        f"{rule_prefix} {ai_name}最推奨は **打{top_name}**（推奨度 {top['ai_prob']}%）です。"
     ]
 
     top_tags = set(top.get("tags", []))
@@ -2534,27 +2686,40 @@ def evaluate_user_meld_decision(
     visible34: Optional[List[int]] = None,
     has_riichi_threat: bool = False,
     score_situation: str = "flat",
+    miai_result: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     対局中にユーザーがポン/チー/スルーを選択した際の鳴き判断レビューを生成する
     """
-    ai_rec = decide_ai_meld_call(
-        hand136=hand136,
-        melds=melds,
-        discard_tid=discard_tid,
-        from_seat_rel=from_seat_rel,
-        dora_indicators136=dora_indicators136,
-        round_wind=round_wind,
-        seat_wind=seat_wind,
-        turn=turn,
-        visible34=visible34,
-        has_riichi_threat=has_riichi_threat,
-        score_situation=score_situation,
-        rule_profile=rule_profile,
-    )
-    ai_action = ai_rec["type"] if ai_rec else "skip"
+    ai_action = "skip"
+    used_miai = False
+    if miai_result and miai_result.get("call_actions"):
+        non_ron = [a for a in miai_result["call_actions"] if a["mjai"].get("type") != "hora"]
+        if non_ron:
+            best_m = max(non_ron, key=lambda x: x["prob"])
+            mtype = best_m["mjai"].get("type", "none")
+            ai_action = {"pon": "pon", "chi": "chi", "daiminkan": "kan", "none": "skip"}.get(mtype, "skip")
+            used_miai = True
+
+    if not used_miai:
+        ai_rec = decide_ai_meld_call(
+            hand136=hand136,
+            melds=melds,
+            discard_tid=discard_tid,
+            from_seat_rel=from_seat_rel,
+            dora_indicators136=dora_indicators136,
+            round_wind=round_wind,
+            seat_wind=seat_wind,
+            turn=turn,
+            visible34=visible34,
+            has_riichi_threat=has_riichi_threat,
+            score_situation=score_situation,
+            rule_profile=rule_profile,
+        )
+        ai_action = ai_rec["type"] if ai_rec else "skip"
     is_match = (user_action == ai_action) or (user_action == "kan" and ai_action == "pon")
     tile_name = tile136_to_dict(discard_tid)["name"]
+    ai_label = f"MIAI-{miai_result.get('bot_id')}" if (used_miai and miai_result and miai_result.get("bot_id")) else "AI"
 
     if is_match:
         return {
@@ -2566,13 +2731,13 @@ def evaluate_user_meld_decision(
             "skill_axis": "decision",
             "user_action": user_action,
             "ai_action": ai_action,
-            "reason": f"{tile_name}に対する「{user_action}」判断はAI推奨と一致しています。",
+            "reason": f"{tile_name}に対する「{user_action}」判断は{ai_label}推奨と一致しています。",
         }
 
     if ai_action == "skip":
-        reason = f"{tile_name}を{user_action}しましたが、AIは門前維持（スルー）を推奨しています。打点低下や守備力低下に注意しましょう。"
+        reason = f"{tile_name}を{user_action}しましたが、{ai_label}は門前維持（スルー）を推奨しています。打点低下や守備力低下に注意しましょう。"
     else:
-        reason = f"{tile_name}をスルーしましたが、AIは{ai_action}で速度・役確定を優先する仕掛けを推奨しています。"
+        reason = f"{tile_name}をスルーしましたが、{ai_label}は{ai_action}で速度・役確定を優先する仕掛けを推奨しています。"
 
     return {
         "is_match": False,
@@ -2610,6 +2775,7 @@ def evaluate_meld_options_for_coach(
     has_riichi_threat: bool = False,
     score_situation: str = "flat",
     rule_profile: str = "last_avoid",
+    miai_result: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     リアルタイムAIコーチ向け：ポン・チー・大明槓 vs スルー の全選択肢を
@@ -2777,13 +2943,69 @@ def evaluate_meld_options_for_coach(
     })
 
     # スルー基準のEV差とソフトマックス推奨度(%)
-    probs = _softmax_probs_from_scores([o["raw_score"] for o in options], temperature=120.0)
-    for o, p in zip(options, probs):
-        o["ai_prob"] = p
-        o["ev_diff"] = round(o["raw_score"] - skip_score, 1)
+    used_miai_meld = False
+    if miai_result and miai_result.get("call_actions"):
+        non_ron = [a for a in miai_result["call_actions"] if a["mjai"].get("type") != "hora"]
+        if non_ron:
+            skip_act = next((a for a in non_ron if a["mjai"].get("type") == "none"), None)
+            skip_pt = float(skip_act["pt"]) if (skip_act and skip_act.get("pt") is not None) else None
+
+            def _match_miai_call(opt: Dict[str, Any]) -> Tuple[float, Optional[float]]:
+                act = opt["action"]
+                if act == "skip":
+                    return (float(skip_act["prob"]) if skip_act else 0.0), skip_pt
+                if act == "pon":
+                    matches = [a for a in non_ron if a["mjai"].get("type") == "pon"]
+                elif act == "kan":
+                    matches = [a for a in non_ron if a["mjai"].get("type") == "daiminkan"]
+                elif act == "chi":
+                    want_t34s = sorted(cid // 4 for cid in opt.get("consume_ids", []))
+                    matches = []
+                    for a in non_ron:
+                        if a["mjai"].get("type") != "chi":
+                            continue
+                        cons = a["mjai"].get("consumed") or []
+                        got_t34s = sorted(mjai_to_tile34_aka(p)[0] for p in cons)
+                        if got_t34s == want_t34s:
+                            matches.append(a)
+                else:
+                    matches = []
+                if not matches:
+                    return 0.0, None
+                tot_p = sum(float(a["prob"]) for a in matches)
+                pts = [float(a["pt"]) for a in matches if a.get("pt") is not None]
+                best_p = max(pts) if pts else None
+                return tot_p, best_p
+
+            raw_probs = []
+            raw_pts = []
+            for o in options:
+                mp, mpt = _match_miai_call(o)
+                raw_probs.append(mp)
+                raw_pts.append(mpt)
+            tot_mp = sum(raw_probs)
+            if tot_mp > 1e-12:
+                used_miai_meld = True
+                for o, mp, mpt in zip(options, raw_probs, raw_pts):
+                    norm_p = mp / tot_mp
+                    o["ai_prob"] = round(norm_p * 100.0, 1)
+                    if mpt is not None and skip_pt is not None:
+                        o["ev_diff"] = round((mpt - skip_pt) * MIAI_PT_TO_EV_SCALE, 1)
+                        o["raw_score"] = round(mpt * MIAI_PT_TO_EV_SCALE, 1)
+                        o["miai_pt_diff"] = round(mpt - skip_pt, 3)
+                    else:
+                        o["ev_diff"] = round((norm_p - (raw_probs[-1] / tot_mp)) * 200.0, 1)
+                        o["raw_score"] = round(norm_p * 200.0, 1)
+
+    if not used_miai_meld:
+        probs = _softmax_probs_from_scores([o["raw_score"] for o in options], temperature=120.0)
+        for o, p in zip(options, probs):
+            o["ai_prob"] = p
+            o["ev_diff"] = round(o["raw_score"] - skip_score, 1)
 
     options.sort(key=lambda x: (-x["ai_prob"], -x["raw_score"]))
     best = options[0]
+    bot_prefix = f"【MIAI-{miai_result.get('bot_id')}】" if (used_miai_meld and miai_result and miai_result.get("bot_id")) else ""
 
     if best["action"] == "skip":
         if is_kokushi_keep:
@@ -2793,14 +3015,14 @@ def evaluate_meld_options_for_coach(
         else:
             skip_why = "門前リーチの打点と守備力を優先するため"
         summary = (
-            f"【{tile_name}】は **スルー推奨 ({best['ai_prob']}%)**。"
+            f"{bot_prefix}【{tile_name}】は **スルー推奨 ({best['ai_prob']}%)**。"
             f"{skip_why}無理に仕掛けない方が有利です。"
         )
     else:
         sh_txt = "聴牌" if best["shanten_after"] <= 0 else f"{best['shanten_after']}向聴"
         honitsu_note = "（混一色ルート加速）" if is_honitsu_call else ""
         summary = (
-            f"【{tile_name}】は **{best['label']} 推奨 ({best['ai_prob']}%)**{honitsu_note}。"
+            f"{bot_prefix}【{tile_name}】は **{best['label']} 推奨 ({best['ai_prob']}%)**{honitsu_note}。"
             f"仕掛けることで **{sh_txt}** へ前進し、期待値が +{max(0, int(best['ev_diff']))} 向上します。"
         )
 
@@ -2823,6 +3045,7 @@ def evaluate_self_kan_for_coach(
     has_riichi_threat: bool,
     remaining_tiles: int,
     kan_count: int,
+    miai_result: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     リアルタイムAIコーチ向け：暗槓・加槓 vs カンしない（スルー）の評価値を算出する。
@@ -2896,13 +3119,64 @@ def evaluate_self_kan_for_coach(
         "raw_score": round(skip_score, 1),
     })
 
-    probs = _softmax_probs_from_scores([o["raw_score"] for o in options], temperature=115.0)
-    for o, p in zip(options, probs):
-        o["ai_prob"] = p
-        o["ev_diff"] = round(o["raw_score"] - skip_score, 1)
+    used_miai_kan = False
+    if miai_result and miai_result.get("actions"):
+        non_tsumo = [a for a in miai_result["actions"] if a["mjai"].get("type") != "hora"]
+        kan_acts = [a for a in non_tsumo if a["mjai"].get("type") in ("ankan", "kakan")]
+        discard_acts = [a for a in non_tsumo if a["mjai"].get("type") in ("dahai", "reach_dahai")]
+        if non_tsumo and (kan_acts or discard_acts):
+            skip_p = sum(float(a["prob"]) for a in discard_acts)
+            discard_pts = [float(a["pt"]) for a in discard_acts if a.get("pt") is not None]
+            skip_pt = max(discard_pts) if discard_pts else None
+
+            raw_ps = []
+            raw_pts = []
+            for o in options:
+                if o["action"] == "skip":
+                    raw_ps.append(skip_p)
+                    raw_pts.append(skip_pt)
+                else:
+                    kt = o.get("kan_type")
+                    t34_target = int(o["tile34"])
+                    matches = []
+                    for a in kan_acts:
+                        mj = a["mjai"]
+                        if mj.get("type") != kt:
+                            continue
+                        if kt == "ankan":
+                            cons = mj.get("consumed") or []
+                            if cons and mjai_to_tile34_aka(cons[0])[0] == t34_target:
+                                matches.append(a)
+                        else:
+                            if mjai_to_tile34_aka(mj.get("pai", ""))[0] == t34_target:
+                                matches.append(a)
+                    mp = sum(float(a["prob"]) for a in matches)
+                    pts = [float(a["pt"]) for a in matches if a.get("pt") is not None]
+                    raw_ps.append(mp)
+                    raw_pts.append(max(pts) if pts else None)
+
+            tot_p = sum(raw_ps)
+            if tot_p > 1e-12:
+                used_miai_kan = True
+                for o, mp, mpt in zip(options, raw_ps, raw_pts):
+                    norm_p = mp / tot_p
+                    o["ai_prob"] = round(norm_p * 100.0, 1)
+                    if mpt is not None and skip_pt is not None:
+                        o["ev_diff"] = round((mpt - skip_pt) * MIAI_PT_TO_EV_SCALE, 1)
+                        o["raw_score"] = round(mpt * MIAI_PT_TO_EV_SCALE, 1)
+                    else:
+                        o["ev_diff"] = round((norm_p - (skip_p / tot_p)) * 200.0, 1)
+                        o["raw_score"] = round(norm_p * 200.0, 1)
+
+    if not used_miai_kan:
+        probs = _softmax_probs_from_scores([o["raw_score"] for o in options], temperature=115.0)
+        for o, p in zip(options, probs):
+            o["ai_prob"] = p
+            o["ev_diff"] = round(o["raw_score"] - skip_score, 1)
 
     options.sort(key=lambda x: (-x["ai_prob"], -x["raw_score"]))
     best = options[0]
+    bot_prefix = f"【MIAI-{miai_result.get('bot_id')}】" if (used_miai_kan and miai_result and miai_result.get("bot_id")) else ""
 
     if best["action"] == "skip":
         reason = "他家リーチへの新ドラ献上・槍槓リスクや手牌バランスを考慮し、カンせずに進行するのが無難です。"
@@ -2915,6 +3189,6 @@ def evaluate_self_kan_for_coach(
         "recommended_action": best["action"],
         "recommended_label": best["label"],
         "recommended_prob": best["ai_prob"],
-        "summary": f"**{best['label']} 推奨 ({best['ai_prob']}%)**。{reason}",
+        "summary": f"{bot_prefix}**{best['label']} 推奨 ({best['ai_prob']}%)**。{reason}",
         "options": options,
     }

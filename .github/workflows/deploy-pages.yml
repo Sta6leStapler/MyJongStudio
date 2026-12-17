@@ -29,6 +29,14 @@ jobs:
       - name: Install pure-Python mahjong package
         run: pip install mahjong==2.0.0
 
+      - name: Download & verify MIAI 4P model weights (Mikiri v2612)
+        run: |
+          mkdir -p miai_runtime
+          curl -fSL \
+            "https://github.com/nanomena/mikiri/releases/download/v2612/riichi-4p-2612.safetensors" \
+            -o miai_runtime/riichi-4p-2612.safetensors
+          echo "00c647edef44bccef45b5df36ee5f2181fc6070bd26253968461dcb3892bae04  miai_runtime/riichi-4p-2612.safetensors" | sha256sum -c -
+
       - name: Build static GitHub Pages bundle
         run: python scripts/build_pages.py
 
