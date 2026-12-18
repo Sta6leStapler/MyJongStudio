@@ -43,6 +43,11 @@ from backend.riichi_reading import (
     generate_riichi_reading_problem,
     evaluate_user_selection,
 )
+from backend.opening_strategy import (
+    OpeningStrategyProblem,
+    generate_opening_strategy_problem,
+    evaluate_opening_strategy_answer,
+)
 
 app = FastAPI(title="雀神スタジオ - Local Mahjong AI & Training Suite")
 
@@ -62,6 +67,10 @@ game_session = LocalMatchGame()
 # リーチ待ち読みトレーニングの問題キャッシュ（直近100問）
 RIICHI_READING_CACHE: "OrderedDict[str, RiichiReadingProblem]" = OrderedDict()
 RIICHI_READING_CACHE_LIMIT = 100
+
+# 配牌・序盤の進行判断トレーニングの問題キャッシュ（直近100問）
+OPENING_STRATEGY_CACHE: "OrderedDict[str, OpeningStrategyProblem]" = OrderedDict()
+OPENING_STRATEGY_CACHE_LIMIT = 100
 
 
 class CustomHandRequest(BaseModel):
@@ -149,6 +158,13 @@ class BookmarkRequest(BaseModel):
 class RiichiReadingSubmitRequest(BaseModel):
     problem_id: str
     selected_tiles34: List[int]
+    elapsed_seconds: float = 0.0
+
+
+class OpeningStrategySubmitRequest(BaseModel):
+    problem_id: str
+    selected_route: str
+    selected_tile_id: int
     elapsed_seconds: float = 0.0
 
 
@@ -542,6 +558,44 @@ def api_riichi_reading_submit(req: RiichiReadingSubmitRequest):
     evaluation = evaluate_user_selection(
         problem=problem,
         selected_tiles34=req.selected_tiles34,
+        elapsed_seconds=req.elapsed_seconds,
+    )
+    return {
+        "status": "ok",
+        "evaluation": evaluation.to_dict(),
+        "solution": problem.to_solution_dict(),
+    }
+
+
+# --- 配牌・序盤の進行判断トレーニングAPI ---
+
+@app.get("/api/opening-strategy/new")
+def api_opening_strategy_new(archetype: str = "mixed"):
+    key = (archetype or "mixed").strip()
+    if key.lower() != "mixed" and key.upper() not in ("A", "B", "C", "D"):
+        raise HTTPException(
+            status_code=400,
+            detail="archetype は 'mixed', 'A', 'B', 'C', 'D' のいずれかを指定してください",
+        )
+    problem = generate_opening_strategy_problem(archetype=key)
+    OPENING_STRATEGY_CACHE[problem.problem_id] = problem
+    while len(OPENING_STRATEGY_CACHE) > OPENING_STRATEGY_CACHE_LIMIT:
+        OPENING_STRATEGY_CACHE.popitem(last=False)
+    return problem.to_public_dict()
+
+
+@app.post("/api/opening-strategy/submit")
+def api_opening_strategy_submit(req: OpeningStrategySubmitRequest):
+    problem = OPENING_STRATEGY_CACHE.get(req.problem_id)
+    if problem is None:
+        raise HTTPException(
+            status_code=404,
+            detail="問題データが見つかりません。新しい問題を出題してください。",
+        )
+    evaluation = evaluate_opening_strategy_answer(
+        problem=problem,
+        selected_route=req.selected_route,
+        selected_tile_id=req.selected_tile_id,
         elapsed_seconds=req.elapsed_seconds,
     )
     return {

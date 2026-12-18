@@ -74,6 +74,7 @@
       <button class="nav-btn" data-tab="match"><span class="nav-full">⚔️ AI対局＆実力計測</span><span class="nav-short"><span class="nav-ico">⚔️</span><span>対局</span></span></button>
       <button class="nav-btn" data-tab="nanikiru"><span class="nav-full">🧠 実戦「何切る」ドリル</span><span class="nav-short"><span class="nav-ico">🧠</span><span>何切る</span></span></button>
       <button class="nav-btn" data-tab="riichi-reading"><span class="nav-full">🎯 リーチ待ち読み</span><span class="nav-short"><span class="nav-ico">🎯</span><span>待ち読み</span></span></button>
+      <button class="nav-btn" data-tab="opening-strategy"><span class="nav-full">🧭 配牌・序盤判断</span><span class="nav-short"><span class="nav-ico">🧭</span><span>序盤</span></span></button>
       <button class="nav-btn" data-tab="efficiency"><span class="nav-full">📐 牌効率トレーナー＆計算機</span><span class="nav-short"><span class="nav-ico">📐</span><span>牌効率</span></span></button>
       <button class="nav-btn" data-tab="dashboard"><span class="nav-full">📊 統合カルテ・苦手復習 (<span id="nav-mistake-count">0</span>)</span><span class="nav-short"><span class="nav-ico">📊</span><span>カルテ<b id="nav-mistake-count-mobile"></b></span></span></button>
     </nav>
@@ -913,6 +914,134 @@
       </div>
     </section>
 
+    <!-- ==================== 2.5. 配牌・序盤の進行判断トレーニングタブ ==================== -->
+    <section id="tab-opening-strategy" class="tab-panel">
+      <div class="os-layout">
+        <div class="panel-card os-header-card">
+          <div class="os-header-top">
+            <div>
+              <h2>🧭 配牌・序盤の進行判断トレーニング（メンゼン vs ホンイツ / チートイツ）</h2>
+              <p class="subtitle">
+                良形・高打点か、悪形・安手か、罠役かを見極め、<strong>「進行ルート」＋「第一打」</strong>の2ステップで序盤構想力を鍛えます。
+              </p>
+            </div>
+            <div class="os-stats-pill" id="os-session-stats">全4パターン（A〜D）で序盤構想を特訓</div>
+          </div>
+
+          <div class="os-toolbar">
+            <div class="os-arch-group" role="group" aria-label="出題パターン選択">
+              <button type="button" class="btn btn-primary btn-sm os-arch-btn active" data-arch="mixed">🎲 全パターンMIX</button>
+              <button type="button" class="btn btn-outline btn-sm os-arch-btn" data-arch="A">⚡ A: 良形・高打点</button>
+              <button type="button" class="btn btn-outline btn-sm os-arch-btn" data-arch="B">🎨 B: 悪形・安手</button>
+              <button type="button" class="btn btn-outline btn-sm os-arch-btn" data-arch="C">🪤 C: 罠役回避</button>
+              <button type="button" class="btn btn-outline btn-sm os-arch-btn" data-arch="D">⚖️ D: バランス型</button>
+            </div>
+            <button type="button" id="btn-os-new" class="btn btn-secondary btn-sm">🔄 新しい問題</button>
+          </div>
+        </div>
+
+        <!-- 場の状況＆手牌カード -->
+        <div class="panel-card os-board-card">
+          <div class="os-situation-bar">
+            <div class="os-sit-badges">
+              <span class="os-sit-pill round" id="os-round-label">東1局</span>
+              <span class="os-sit-pill wind" id="os-seat-wind">自風: 東家（場風: 東）</span>
+              <span class="os-sit-pill turn" id="os-turn-label">1巡目</span>
+            </div>
+            <div class="os-dora-cluster">
+              <span class="os-dora-caption">ドラ表示</span>
+              <div id="os-dora-indicator" class="os-dora-tile-slot"></div>
+              <span class="os-dora-name" id="os-dora-name">ドラ: -</span>
+            </div>
+          </div>
+
+          <!-- 他家の河（1〜2巡目・役牌切れ等の場況情報） -->
+          <div id="os-rivers-section" class="os-rivers-section hidden">
+            <div class="os-rivers-title">🏞️ 他家の序盤の河（役牌切れ・場況の参考）</div>
+            <div id="os-rivers-grid" class="os-rivers-grid"></div>
+          </div>
+
+          <!-- STEP 1: 進行ルート選択 -->
+          <div class="os-step-block">
+            <div class="os-step-header">
+              <span class="os-step-num">STEP 1</span>
+              <h3>目指すべき進行ルートを選択</h3>
+            </div>
+            <div id="os-route-grid" class="os-route-grid"></div>
+          </div>
+
+          <!-- STEP 2: 第一打選択 -->
+          <div class="os-step-block">
+            <div class="os-step-header">
+              <span class="os-step-num step2">STEP 2</span>
+              <h3>選んだルートに合致する「第一打」を手牌から1枚クリック</h3>
+            </div>
+            <div id="os-hand-tiles" class="os-hand-tiles" aria-label="自分の手牌14枚"></div>
+          </div>
+
+          <!-- 選択サマリー＆解答ボタン -->
+          <div class="os-submit-bar">
+            <div class="os-selection-summary">
+              <span>進行ルート: <strong id="os-sel-route-label">未選択</strong></span>
+              <span class="os-sep">／</span>
+              <span>第一打: <strong id="os-sel-tile-label">未選択</strong></span>
+            </div>
+            <div class="os-submit-actions">
+              <button type="button" id="btn-os-submit" class="btn btn-primary btn-lg" disabled>✅ 解答する</button>
+            </div>
+          </div>
+          <div id="os-submit-warn" class="os-submit-warn hidden" role="alert"></div>
+        </div>
+
+        <!-- 解説・フィードバック画面（解答後表示） -->
+        <div id="os-result-panel" class="os-result-panel hidden">
+          <div class="panel-card os-result-hero">
+            <div class="os-result-hero-top">
+              <span id="os-res-rank" class="os-rank-badge rank-s">S</span>
+              <div class="os-result-hero-text">
+                <div class="os-res-arch-row">
+                  <span id="os-res-score" class="os-res-score">100点</span>
+                  <span id="os-res-archetype" class="os-arch-tag"></span>
+                </div>
+                <h3 id="os-res-headline" class="os-res-headline"></h3>
+              </div>
+            </div>
+            <div id="os-res-judgement" class="os-judge-grid"></div>
+          </div>
+
+          <div class="os-explain-grid">
+            <div class="panel-card os-explain-card">
+              <h3>📐 ターツ・打点評価の根拠</h3>
+              <div id="os-analysis-metrics" class="os-metrics-grid"></div>
+              <div id="os-menzen-score-est" class="os-menzen-score-est"></div>
+              <p id="os-exp-basis" class="os-exp-paragraph"></p>
+            </div>
+
+            <div class="panel-card os-explain-card">
+              <h3>🧠 なぜこの進行・第一打なのか</h3>
+              <div id="os-exp-route" class="ai-commentary-box"></div>
+              <div class="os-discard-reason-box">
+                <div class="os-discard-reason-head">
+                  <strong>🀄 推奨第一打の根拠</strong>
+                  <div id="os-exp-correct-tiles" class="os-inline-tiles"></div>
+                </div>
+                <p id="os-exp-discard" class="os-exp-paragraph"></p>
+              </div>
+              <div id="os-exp-river" class="os-river-note-box hidden"></div>
+              <div class="os-rejected-block">
+                <div class="os-rejected-title">⚠️ 他の進行ルートが不利になる理由</div>
+                <div id="os-exp-rejected" class="os-rejected-list"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="os-next-bar">
+            <button type="button" id="btn-os-next" class="btn btn-primary btn-lg">➡️ 次の問題へ進む</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- ==================== 3. 牌効率トレーナー＆計算機タブ ==================== -->
     <section id="tab-efficiency" class="tab-panel">
       <div class="drill-layout">
@@ -1120,6 +1249,7 @@
   <script src="./sound_engine.js?v=20261216q"></script>
   <script src="./app.js?v=20261216q"></script>
   <script src="./riichi_reading.js?v=20261216q"></script>
+  <script src="./opening_strategy.js?v=20261216q"></script>
 </body>
 </html>
 

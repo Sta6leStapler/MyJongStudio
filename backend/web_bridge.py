@@ -39,6 +39,11 @@ from backend.riichi_reading import (
     evaluate_user_selection,
     generate_riichi_reading_problem,
 )
+from backend.opening_strategy import (
+    OpeningStrategyProblem,
+    evaluate_opening_strategy_answer,
+    generate_opening_strategy_problem,
+)
 from backend.storage import (
     DATA_DIR,
     STORAGE_PATH,
@@ -64,6 +69,8 @@ class BridgeHTTPError(Exception):
 game_session = LocalMatchGame()
 RIICHI_READING_CACHE: "OrderedDict[str, RiichiReadingProblem]" = OrderedDict()
 RIICHI_READING_CACHE_LIMIT = 100
+OPENING_STRATEGY_CACHE: "OrderedDict[str, OpeningStrategyProblem]" = OrderedDict()
+OPENING_STRATEGY_CACHE_LIMIT = 100
 
 # ストレージ差分検知用スナップショット
 _last_progress_raw: Optional[str] = None
@@ -584,6 +591,41 @@ def _dispatch(
         evaluation = evaluate_user_selection(
             problem=problem,
             selected_tiles34=req.get("selected_tiles34", []),
+            elapsed_seconds=float(req.get("elapsed_seconds", 0.0)),
+        )
+        out = {
+            "status": "ok",
+            "evaluation": evaluation.to_dict(),
+            "solution": problem.to_solution_dict(),
+        }
+        return 200, "application/json; charset=utf-8", json.dumps(out, ensure_ascii=False)
+
+    # ---------- 配牌・序盤の進行判断 ----------
+    if m == "GET" and path == "/api/opening-strategy/new":
+        archetype = _q_one(qs, "archetype", "mixed") or "mixed"
+        if archetype.lower() != "mixed" and archetype.upper() not in ("A", "B", "C", "D"):
+            raise BridgeHTTPError(
+                400,
+                "archetype は 'mixed', 'A', 'B', 'C', 'D' のいずれかを指定してください",
+            )
+        problem = generate_opening_strategy_problem(archetype=archetype)
+        OPENING_STRATEGY_CACHE[problem.problem_id] = problem
+        while len(OPENING_STRATEGY_CACHE) > OPENING_STRATEGY_CACHE_LIMIT:
+            OPENING_STRATEGY_CACHE.popitem(last=False)
+        return 200, "application/json; charset=utf-8", json.dumps(problem.to_public_dict(), ensure_ascii=False)
+
+    if m == "POST" and path == "/api/opening-strategy/submit":
+        req = _parse_json_body(body_text)
+        problem = OPENING_STRATEGY_CACHE.get(req.get("problem_id", ""))
+        if problem is None:
+            raise BridgeHTTPError(
+                404,
+                "問題データが見つかりません。新しい問題を出題してください。",
+            )
+        evaluation = evaluate_opening_strategy_answer(
+            problem=problem,
+            selected_route=str(req.get("selected_route", "")),
+            selected_tile_id=int(req.get("selected_tile_id", -1)),
             elapsed_seconds=float(req.get("elapsed_seconds", 0.0)),
         )
         out = {
