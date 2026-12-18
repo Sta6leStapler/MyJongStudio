@@ -4975,69 +4975,11 @@ async function loadDashboard() {
   }
 }
 
-// Android Chrome / PWA の最上部オーバースクロール（下スワイプ）による誤リロードを完全抑止
-function initPullToRefreshGuard() {
-  let touchStartY = 0;
-  let tracking = false;
-
-  const canScrollUpInsideAncestor = (startEl) => {
-    let cur = startEl;
-    while (cur && cur !== document.body && cur !== document.documentElement) {
-      if (cur.nodeType === 1) {
-        const st = window.getComputedStyle(cur);
-        const oy = st.overflowY;
-        if ((oy === "auto" || oy === "scroll") && cur.scrollHeight > cur.clientHeight + 1 && cur.scrollTop > 0) {
-          return true;
-        }
-      }
-      cur = cur.parentElement;
-    }
-    return false;
-  };
-
-  document.addEventListener(
-    "touchstart",
-    (e) => {
-      if (e.touches && e.touches.length === 1) {
-        touchStartY = e.touches[0].clientY;
-        tracking = true;
-      } else {
-        tracking = false;
-      }
-    },
-    { passive: true }
-  );
-
-  document.addEventListener(
-    "touchmove",
-    (e) => {
-      if (!tracking || !e.touches || e.touches.length !== 1) return;
-      const dy = e.touches[0].clientY - touchStartY;
-      if (dy <= 0) return;
-      const pageTop = (window.scrollY || window.pageYOffset || 0) <= 0 &&
-        (document.documentElement ? document.documentElement.scrollTop <= 0 : true) &&
-        (document.body ? document.body.scrollTop <= 0 : true);
-      if (pageTop && !canScrollUpInsideAncestor(e.target)) {
-        if (e.cancelable) {
-          e.preventDefault();
-        }
-      }
-    },
-    { passive: false }
-  );
-
-  document.addEventListener(
-    "touchend",
-    () => {
-      tracking = false;
-    },
-    { passive: true }
-  );
-}
+// Android Chrome / PWA の Pull-to-Refresh 抑止は CSS (html/body の overflow-x: clip + overscroll-behavior-y: none)
+// でネイティブ制御し、1本指での上下スクロールを妨げない構成にしている。
 
 // ==================== 初期起動処理 ====================
 window.addEventListener("DOMContentLoaded", () => {
-  initPullToRefreshGuard();
   applyUIMode(state.uiMode, false);
   document.querySelectorAll(".ui-seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
