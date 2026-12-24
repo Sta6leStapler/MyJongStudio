@@ -37,6 +37,15 @@ from backend.storage import (
     add_bookmark,
     export_user_progress,
     import_user_progress,
+    get_nanikiru_profile_summary,
+    record_nanikiru_single_choice,
+    record_nanikiru_session_result,
+)
+from backend.nanikiru import (
+    NANIKIRU_CATEGORIES,
+    create_nanikiru_session,
+    grade_nanikiru_session,
+    score_nanikiru_choice,
 )
 from backend.riichi_reading import (
     RiichiReadingProblem,
@@ -168,6 +177,28 @@ class OpeningStrategySubmitRequest(BaseModel):
     elapsed_seconds: float = 0.0
 
 
+class NanikiruSessionStartRequest(BaseModel):
+    count: int = 5
+    mode: str = "blind_eval"  # "blind_eval" | "weakness_drill" | "category_drill"
+    target_tags: Optional[List[str]] = None
+    rule_profile: str = "last_avoid"
+    generate_fresh: bool = False
+
+
+class NanikiruSessionSubmitRequest(BaseModel):
+    session_id: str
+    answers: List[Dict[str, Any]]
+
+
+class NanikiruScoreChoiceRequest(BaseModel):
+    analysis: Dict[str, Any]
+    chosen_tile34: int
+    chosen_aka: bool = False
+    tags: Optional[List[str]] = None
+    has_riichi_threat: bool = False
+    record_to_profile: bool = True
+
+
 
 @app.get("/api/ai/status")
 def api_ai_status():
@@ -216,14 +247,79 @@ def api_new_nanikiru(
     source: str = "mixed",
     index: Optional[int] = None,
     topic: Optional[str] = None,
+    tag: Optional[str] = None,
+    difficulty: Optional[str] = None,
     rule_profile: str = "last_avoid",
 ):
+    weak_tags = None
+    if source == "weakness":
+        prof = get_nanikiru_profile_summary()
+        weak_tags = prof.get("recommended_training_tags")
     return generate_nanikiru_problem(
         source=source,
         index=index,
         topic=topic,
+        tag=tag,
+        difficulty=difficulty,
         rule_profile=rule_profile,
+        weak_tags=weak_tags,
     )
+
+
+@app.get("/api/nanikiru/profile")
+def api_nanikiru_profile():
+    return {
+        "categories_meta": NANIKIRU_CATEGORIES,
+        "profile": get_nanikiru_profile_summary(),
+    }
+
+
+@app.post("/api/nanikiru/score_choice")
+def api_nanikiru_score_choice(req: NanikiruScoreChoiceRequest):
+    scoring = score_nanikiru_choice(
+        ai_analysis=req.analysis,
+        chosen_tile34=req.chosen_tile34,
+        chosen_aka=req.chosen_aka,
+        problem_tags=req.tags or [],
+        has_riichi_threat=req.has_riichi_threat,
+    )
+    profile = None
+    if req.record_to_profile:
+        profile = record_nanikiru_single_choice(tags=req.tags or [], scoring=scoring)
+    return {"status": "ok", "scoring": scoring, "profile": profile}
+
+
+@app.post("/api/nanikiru/session/start")
+def api_nanikiru_session_start(req: NanikiruSessionStartRequest):
+    prof = get_nanikiru_profile_summary()
+    return create_nanikiru_session(
+        count=req.count,
+        mode=req.mode,
+        target_tags=req.target_tags,
+        rule_profile=req.rule_profile,
+        generate_fresh=req.generate_fresh,
+        weak_tags_from_profile=prof.get("recommended_training_tags"),
+    )
+
+
+@app.post("/api/nanikiru/session/submit")
+def api_nanikiru_session_submit(req: NanikiruSessionSubmitRequest):
+    graded = grade_nanikiru_session(session_id=req.session_id, answers=req.answers)
+    if graded is None:
+        raise HTTPException(
+            status_code=404,
+            detail="演習セッションが見つかりません。新しくテストを開始してください。",
+        )
+    overall_profile = record_nanikiru_session_result(graded)
+    return {
+        "status": "ok",
+        "session_id": graded["session_id"],
+        "mode": graded["mode"],
+        "rule_profile": graded["rule_profile"],
+        "report": graded["report"],
+        "overall_profile": overall_profile,
+        "items": graded["items"],
+    }
 
 
 

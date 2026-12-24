@@ -571,83 +571,160 @@
       </div>
     </section>
 
-    <!-- ==================== 2. 実戦「何切る」ドリルタブ ==================== -->
+    <!-- ==================== 2. 実戦「何切る」スタジオタブ（フル場況・ブラインド分析・苦手特訓） ==================== -->
     <section id="tab-nanikiru" class="tab-panel">
       <div class="drill-layout">
         <div class="drill-main">
-          <div class="panel-card">
-            <div class="drill-toolbar">
-              <div class="drill-mode-group">
-                <button class="btn btn-primary" id="btn-nk-mixed">🎲 総合ランダム出題</button>
-                <button class="btn btn-secondary" id="btn-nk-curated">⭐ 厳選・名問から出題</button>
-                <select id="select-nk-curated" class="select-input">
-                  <option value="">📚 名問リストから選ぶ...</option>
-                </select>
+          <!-- モード切替バー -->
+          <div class="panel-card nk-mode-header-card">
+            <div class="nk-mode-header-top">
+              <div>
+                <h2 style="margin:0;">🧠 実戦「何切る」トレーニングスタジオ</h2>
+                <p class="subtitle">4家の河・点数・順位・ドラ表示牌・局すべてを表示した実戦局面。連続評価値（非0/100）で長所と弱点を精密分析します。</p>
               </div>
-              <span class="category-tag" id="nk-category-tag">牌効率・複合形</span>
-            </div>
-
-            <!-- 6大悩みテーマ別・重点出題ボタン群 -->
-            <div class="topic-filter-bar">
-              <span class="topic-label">🎯 重点テーマ特訓:</span>
-              <button class="btn btn-outline btn-topic" data-topic="taatsu_over">① ターツオーバー選択</button>
-              <button class="btn btn-outline btn-topic" data-topic="speed_vs_value">② 受け入れ vs 打点</button>
-              <button class="btn btn-outline btn-topic" data-topic="isolated_order">③ 孤立牌の切り順</button>
-              <button class="btn btn-outline btn-topic" data-topic="iso_vs_taatsu">④ 孤立牌 vs ターツ</button>
-              <button class="btn btn-outline btn-topic" data-topic="taatsu_compare">⑤ ターツ同士の比較</button>
-              <button class="btn btn-outline btn-topic" data-topic="defense_push_fold">⑥ 河の危険度・押し引き</button>
-            </div>
-
-            <h2 id="nk-title" class="drill-title">問題を読み込み中...</h2>
-
-            <!-- 場況ヘッダー -->
-            <div class="situation-bar">
-              <div class="sit-item">場風・自風: <strong id="nk-winds">東場 南家</strong></div>
-              <div class="sit-item">巡目: <strong id="nk-turn">6巡目</strong></div>
-              <div class="sit-item dora-inline">
-                <span>ドラ表示:</span>
-                <span id="nk-dora-ind" class="mini-tiles-row"></span>
-                <span>(ドラ: <strong id="nk-dora-name">-</strong>)</span>
+              <div class="nk-submode-tabs" role="tablist">
+                <button type="button" class="btn btn-primary btn-sm nk-submode-btn active" data-nk-mode="single">📖 実戦1問演習</button>
+                <button type="button" class="btn btn-outline btn-sm nk-submode-btn" data-nk-mode="blind">🎯 ブラインド連続テスト</button>
+                <button type="button" class="btn btn-outline btn-sm nk-submode-btn" data-nk-mode="weakness">🔥 苦手特訓＆分析カルテ</button>
               </div>
-              <div class="sit-item">現在: <strong id="nk-shanten-text">-</strong></div>
             </div>
-
-            <!-- 他家リーチ等の場況＆捨て牌（河）表示 -->
-            <div id="nk-opponents-box" class="nk-opponents-box hidden"></div>
-
-            <!-- ヒント表示 -->
-            <div id="nk-hint-box" class="hint-banner"></div>
-
-            <!-- 問題の手牌（クリックで回答） -->
-            <div class="question-prompt">👇 切る牌をクリックして解答してください</div>
-            <div class="hand-tiles-container large-hand" id="nk-hand-container"></div>
           </div>
 
-          <!-- 解答結果＆AI解説カード -->
-          <div id="nk-result-card" class="panel-card hidden">
-            <div id="nk-verdict-banner" class="verdict-banner"></div>
-            <div id="nk-ai-commentary" class="ai-commentary-box"></div>
-            <div id="nk-focus-advices" class="focus-advices-stack"></div>
+          <!-- ========== サブモード1: 実戦1問演習 ========== -->
+          <div id="nk-panel-single">
+            <div class="panel-card">
+              <div class="drill-toolbar">
+                <div class="drill-mode-group">
+                  <button type="button" class="btn btn-primary" id="btn-nk-mixed">🎲 実戦バンクから出題</button>
+                  <button type="button" class="btn btn-secondary" id="btn-nk-live-sim">⚡ 新規配牌から実戦生成</button>
+                  <button type="button" class="btn btn-outline" id="btn-nk-curated">⭐ 厳選名問</button>
+                  <select id="select-nk-difficulty" class="select-input" style="max-width:165px;">
+                    <option value="">難易度: すべて</option>
+                    <option value="hard">⚡ 中上級 (Hard)</option>
+                    <option value="expert">🔥 上級 (Expert)</option>
+                  </select>
+                  <select id="select-nk-curated" class="select-input">
+                    <option value="">📚 名問リスト...</option>
+                  </select>
+                </div>
+                <span class="category-tag" id="nk-category-tag">実戦総合</span>
+              </div>
 
-            <h4>全打牌候補のAI推奨度・受け入れ枚数・有効牌一覧</h4>
-            <div class="candidates-table-wrap">
-              <table class="candidates-table" id="nk-candidates-table">
-                <thead>
-                  <tr>
-                    <th>順位</th>
-                    <th>打牌</th>
-                    <th>AI推奨度</th>
-                    <th>向聴</th>
-                    <th>受け入れ</th>
-                    <th>良形率</th>
-                    <th>推定打点</th>
-                    <th>危険度</th>
-                    <th>有効牌（受け入れ内訳）</th>
-                  </tr>
-                </thead>
-                <tbody></tbody>
-              </table>
+              <!-- 8カテゴリ（形＋戦術）重点出題バー -->
+              <div class="topic-filter-bar">
+                <span class="topic-label">🎯 形・テーマ指定:</span>
+                <button type="button" class="btn btn-outline btn-xs nk-cat-btn active-topic" data-tag="">すべて</button>
+                <button type="button" class="btn btn-outline btn-xs nk-cat-btn" data-tag="shape_4">4️⃣ 4枚形</button>
+                <button type="button" class="btn btn-outline btn-xs nk-cat-btn" data-tag="shape_7">7️⃣ 7枚形</button>
+                <button type="button" class="btn btn-outline btn-xs nk-cat-btn" data-tag="shape_10">🔟 10枚形</button>
+                <button type="button" class="btn btn-outline btn-xs nk-cat-btn" data-tag="taatsu_over">🧩 6ブロック</button>
+                <button type="button" class="btn btn-outline btn-xs nk-cat-btn" data-tag="speed_vs_value">⚖️ 受け入れvs打点</button>
+                <button type="button" class="btn btn-outline btn-xs nk-cat-btn" data-tag="good_shape">✨ 良形構想</button>
+                <button type="button" class="btn btn-outline btn-xs nk-cat-btn" data-tag="push_fold">🛡️ 押し引き</button>
+                <button type="button" class="btn btn-outline btn-xs nk-cat-btn" data-tag="score_context">🏆 点況判断</button>
+              </div>
+
+              <div class="nk-title-row">
+                <h2 id="nk-title" class="drill-title" style="margin:0;">問題を読み込み中...</h2>
+                <span class="nk-shanten-pill">現在: <strong id="nk-shanten-text">-</strong></span>
+              </div>
+
+              <!-- フル実戦ミニ麻雀卓（4家点数・順位・河・ドラ・局・本場・供託） -->
+              <div id="nk-full-table-mount"></div>
+
+              <!-- ヒント表示 -->
+              <div id="nk-hint-box" class="hint-banner"></div>
+
+              <!-- 問題の手牌（クリックで回答） -->
+              <div class="question-prompt">👇 切る牌をクリックして解答してください（右端または金ドットが直近ツモ牌）</div>
+              <div class="hand-tiles-container large-hand" id="nk-hand-container"></div>
             </div>
+
+            <!-- 解答結果＆AI解説カード -->
+            <div id="nk-result-card" class="panel-card hidden">
+              <div id="nk-verdict-banner" class="verdict-banner"></div>
+              <div style="display:flex; justify-content:flex-end; margin:8px 0;">
+                <button type="button" class="btn btn-primary" id="btn-nk-next-single">➡️ 次の問題へ</button>
+              </div>
+              <div id="nk-ai-commentary" class="ai-commentary-box"></div>
+              <div id="nk-focus-advices" class="focus-advices-stack"></div>
+
+              <h4>全打牌候補のAI推奨度・受け入れ枚数・有効牌一覧</h4>
+              <div class="candidates-table-wrap">
+                <table class="candidates-table" id="nk-candidates-table">
+                  <thead>
+                    <tr>
+                      <th>順位</th>
+                      <th>打牌</th>
+                      <th>AI推奨度</th>
+                      <th>向聴</th>
+                      <th>受け入れ</th>
+                      <th>良形率</th>
+                      <th>推定打点</th>
+                      <th>危険度</th>
+                      <th>有効牌（受け入れ内訳）</th>
+                    </tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- ========== サブモード2: ブラインド連続テスト（解答非表示 → 一括弱点分析） ========== -->
+          <div id="nk-panel-blind" class="hidden">
+            <div id="nk-blind-launcher" class="panel-card nk-blind-launcher">
+              <h3>🎯 ブラインド連続テスト（解答非表示 → 長所・弱点・ミス傾向を一括分析）</h3>
+              <p class="subtitle">
+                途中の正解・AI評価を一切表示せずに複数問を連続解答します。
+                最善手以外でも評価値が僅差の有力選択は <strong>82〜97点</strong> として正当に評価し、
+                <strong>「4枚形・7枚形・10枚形の苦手」「受け入れ vs 打点の偏り」「押し引きの癖」</strong> を特定します。
+              </p>
+              <div class="nk-blind-course-grid">
+                <div class="nk-blind-course-card">
+                  <h4>⚡ クイック実力分析（5問）</h4>
+                  <p>4枚形・7枚形・受け入れvs打点・押し引き等をバランスよく5問連続出題。約2分で傾向を把握できます。</p>
+                  <button type="button" class="btn btn-primary nk-start-blind-btn" data-count="5" data-mode="blind_eval" data-fresh="0">🚀 5問ブラインド開始</button>
+                </div>
+                <div class="nk-blind-course-card">
+                  <h4>🔥 精密総合分析（8問・全8カテゴリ網羅）</h4>
+                  <p>4枚形・7枚形・10枚形・6ブロック・受け入れvs打点・良形・押し引き・点況の全8カテゴリを網羅測定。</p>
+                  <button type="button" class="btn btn-primary nk-start-blind-btn" data-count="8" data-mode="blind_eval" data-fresh="0">🚀 8問フル分析を開始</button>
+                </div>
+                <div class="nk-blind-course-card">
+                  <h4>🏆 本格実戦マラソン（10問）</h4>
+                  <p>実戦シミュレーション局面を10問連続解答。長所・弱点・ミス傾向を最も高精度に診断します。</p>
+                  <button type="button" class="btn btn-secondary nk-start-blind-btn" data-count="10" data-mode="blind_eval" data-fresh="0">🚀 10問テストを開始</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 実行中のブラインド問題ビュー -->
+            <div id="nk-blind-runner" class="panel-card hidden">
+              <div class="nk-blind-runner-head">
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <span class="nk-mode-badge" id="nk-blind-mode-pill">🎯 ブラインド連続演習</span>
+                  <strong id="nk-blind-progress-text">第 1 / 5 問（解答非表示）</strong>
+                  <span class="nk-shanten-pill">現在: <strong id="nk-blind-shanten">-</strong></span>
+                </div>
+                <button type="button" id="btn-nk-blind-abort" class="btn btn-outline btn-xs">✕ 中断する</button>
+              </div>
+              <div class="pyodide-progress-track" style="margin:8px 0 12px;">
+                <div id="nk-blind-progress-bar" class="pyodide-progress-bar" style="width:20%;"></div>
+              </div>
+
+              <div id="nk-blind-table-mount"></div>
+              <div class="question-prompt">👇 切る牌をクリックして次へ進んでください（終了後に一括で連続評価＆弱点分析を行います）</div>
+              <div class="hand-tiles-container large-hand" id="nk-blind-hand"></div>
+            </div>
+
+            <!-- 終了後の長所・弱点分析レポート -->
+            <div id="nk-blind-report" class="hidden"></div>
+          </div>
+
+          <!-- ========== サブモード3: 苦手集中特訓＆蓄積マイ分析カルテ ========== -->
+          <div id="nk-panel-weakness" class="hidden">
+            <div id="nk-weakness-mount"></div>
           </div>
         </div>
       </div>
@@ -1248,6 +1325,7 @@
   <script src="./api_client.js?v=20261216q"></script>
   <script src="./sound_engine.js?v=20261216q"></script>
   <script src="./app.js?v=20261216q"></script>
+  <script src="./nanikiru.js?v=20261216q"></script>
   <script src="./riichi_reading.js?v=20261216q"></script>
   <script src="./opening_strategy.js?v=20261216q"></script>
 </body>

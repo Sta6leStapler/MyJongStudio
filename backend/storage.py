@@ -39,6 +39,11 @@ DEFAULT_DATA = {
     "mistakes": [],           # 間違えた何切る・牌効率・診断問題のリスト（復習用）
     "bookmarks": [],          # 対局中や検討中に保存した局面リスト
     "history": [],            # 直近の解答履歴
+    "nanikiru_profile": {     # 実戦何切る 8カテゴリ別連続評価値プロファイル＆ミス傾向
+        "category_stats": {},
+        "tendency_counts": {},
+        "recent_sessions": [],
+    },
 }
 
 
@@ -518,3 +523,139 @@ def import_user_progress(payload: Dict[str, Any]) -> Dict[str, Any]:
 
     save_storage(merged)
     return get_user_dashboard()
+
+
+def _ensure_nanikiru_profile(data: Dict[str, Any]) -> Dict[str, Any]:
+    prof = data.get("nanikiru_profile")
+    if not isinstance(prof, dict):
+        prof = {"category_stats": {}, "tendency_counts": {}, "recent_sessions": []}
+        data["nanikiru_profile"] = prof
+    prof.setdefault("category_stats", {})
+    prof.setdefault("tendency_counts", {})
+    prof.setdefault("recent_sessions", [])
+    return prof
+
+
+def record_nanikiru_single_choice(
+    tags: List[str],
+    scoring: Dict[str, Any],
+) -> Dict[str, Any]:
+    """通常1問演習の連続評価スコアを nanikiru_profile へ蓄積する"""
+    from backend.nanikiru.shape_detector import NANIKIRU_CATEGORIES, build_nanikiru_weakness_report
+
+    data = _ensure_storage()
+    prof = _ensure_nanikiru_profile(data)
+    cat_stats = prof["category_stats"]
+    t_counts = prof["tendency_counts"]
+
+    valid_tags = [t for t in (tags or []) if t in NANIKIRU_CATEGORIES] or ["good_shape"]
+    for tg in valid_tags:
+        st = cat_stats.setdefault(
+            tg,
+            {"count": 0, "score_sum": 0.0, "ev_loss_sum": 0.0, "optimal_count": 0, "good_count": 0},
+        )
+        st["count"] += 1
+        st["score_sum"] = round(float(st["score_sum"]) + float(scoring.get("continuous_score", 0.0)), 1)
+        st["ev_loss_sum"] = round(float(st["ev_loss_sum"]) + float(scoring.get("ev_loss", 0.0)), 1)
+        if scoring.get("is_optimal"):
+            st["optimal_count"] += 1
+        if scoring.get("is_good"):
+            st["good_count"] += 1
+
+    for tt in scoring.get("tendency_tags") or []:
+        t_counts[tt] = int(t_counts.get(tt, 0)) + 1
+
+    save_storage(data)
+    return build_nanikiru_weakness_report(cat_stats, t_counts)
+
+
+def record_nanikiru_session_result(graded: Dict[str, Any]) -> Dict[str, Any]:
+    """ブラインド連続演習／苦手特訓セッションの連続評価結果を永続化する"""
+    from backend.nanikiru.shape_detector import build_nanikiru_weakness_report
+
+    data = _ensure_storage()
+    prof = _ensure_nanikiru_profile(data)
+    cat_stats = prof["category_stats"]
+    t_counts = prof["tendency_counts"]
+
+    for tg, delta in (graded.get("category_stats_delta") or {}).items():
+        st = cat_stats.setdefault(
+            tg,
+            {"count": 0, "score_sum": 0.0, "ev_loss_sum": 0.0, "optimal_count": 0, "good_count": 0},
+        )
+        st["count"] += int(delta.get("count", 0))
+        st["score_sum"] = round(float(st["score_sum"]) + float(delta.get("score_sum", 0.0)), 1)
+        st["ev_loss_sum"] = round(float(st["ev_loss_sum"]) + float(delta.get("ev_loss_sum", 0.0)), 1)
+        st["optimal_count"] += int(delta.get("optimal_count", 0))
+        st["good_count"] += int(delta.get("good_count", 0))
+
+    for tt, inc in (graded.get("tendency_counts_delta") or {}).items():
+        t_counts[tt] = int(t_counts.get(tt, 0)) + int(inc)
+
+    # 全体スタッツ・苦手リストにも反映（82点未満の明らかな改善余地ありのみ苦手ストック）
+    stats = data["stats"]
+    for item in graded.get("items") or []:
+        sc = item["scoring"]
+        prob = item["problem"]
+        stats["nanikiru_total"] = stats.get("nanikiru_total", 0) + 1
+        if sc.get("is_optimal"):
+            stats["nanikiru_ai_match"] = stats.get("nanikiru_ai_match", 0) + 1
+        if float(sc.get("continuous_score", 100.0)) < 70.0 and prob.get("hand_str"):
+            existing = [m for m in data["mistakes"] if m.get("problem", {}).get("hand_str") == prob["hand_str"]]
+            if not existing:
+                data["mistakes"].insert(0, {
+                    "id": f"nk_{int(time.time() * 1000)}_{item.get('index', 0)}",
+                    "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "mode": "nanikiru",
+                    "is_optimal": False,
+                    "chosen_code": sc.get("chosen_code", ""),
+                    "best_code": sc.get("best_code", ""),
+                    "skill_axis": "efficiency",
+                    "mistake_tag": (sc.get("tendency_tags") or ["efficiency_loss"])[0],
+                    "mistake_label": sc.get("grade_label", "改善余地あり"),
+                    "severity": "blunder" if sc.get("continuous_score", 0) < 42 else "mistake",
+                    "ev_loss": sc.get("ev_loss", 0.0),
+                    "problem": {
+                        "title": prob.get("title", "実戦何切る"),
+                        "category": prob.get("category", "実戦何切る"),
+                        "hand_str": prob.get("hand_str", ""),
+                        "dora_str": (prob.get("dora_indicators") or [{}])[0].get("code", "1m"),
+                        "turn": prob.get("turn", 6),
+                        "opponents": prob.get("opponents") or [],
+                    },
+                })
+                data["mistakes"] = data["mistakes"][:60]
+
+    sess_sum = (graded.get("report") or {}).get("session_summary")
+    if sess_sum:
+        prof["recent_sessions"].insert(0, {
+            "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "mode": graded.get("mode", "blind_eval"),
+            **sess_sum,
+        })
+        prof["recent_sessions"] = prof["recent_sessions"][:30]
+
+    save_storage(data)
+    return build_nanikiru_weakness_report(cat_stats, t_counts)
+
+
+def get_nanikiru_profile_summary() -> Dict[str, Any]:
+    """永続化された実戦何切るの8カテゴリ連続評価プロファイル＆長所・弱点レポートを返す"""
+    from backend.nanikiru.bank import load_nanikiru_bank
+    from backend.nanikiru.shape_detector import NANIKIRU_CATEGORIES, build_nanikiru_weakness_report
+
+    data = _ensure_storage()
+    prof = _ensure_nanikiru_profile(data)
+    report = build_nanikiru_weakness_report(prof["category_stats"], prof["tendency_counts"])
+    bank = load_nanikiru_bank()
+    bank_tag_counts = {k: 0 for k in NANIKIRU_CATEGORIES}
+    for p in bank:
+        for tg in p.get("tags") or []:
+            if tg in bank_tag_counts:
+                bank_tag_counts[tg] += 1
+    report["recent_sessions"] = list(prof.get("recent_sessions") or [])[:10]
+    report["bank_info"] = {
+        "total_problems": len(bank),
+        "tag_counts": bank_tag_counts,
+    }
+    return report

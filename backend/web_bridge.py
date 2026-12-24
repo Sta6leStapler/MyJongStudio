@@ -49,11 +49,20 @@ from backend.storage import (
     STORAGE_PATH,
     add_bookmark,
     export_user_progress,
+    get_nanikiru_profile_summary,
     get_user_dashboard,
     import_user_progress,
     record_diagnostic_run,
     record_drill_result,
+    record_nanikiru_session_result,
+    record_nanikiru_single_choice,
     remove_mistake,
+)
+from backend.nanikiru import (
+    NANIKIRU_CATEGORIES,
+    create_nanikiru_session,
+    grade_nanikiru_session,
+    score_nanikiru_choice,
 )
 from backend.tiles import code_to_tile34, parse_hand_string_to_136
 
@@ -293,14 +302,80 @@ def _dispatch(
         source = _q_one(qs, "source", "mixed") or "mixed"
         index = _parse_int(_q_one(qs, "index"), None)
         topic = _q_one(qs, "topic", None)
+        tag = _q_one(qs, "tag", None)
+        difficulty = _q_one(qs, "difficulty", None)
         rule_profile = _q_one(qs, "rule_profile", "last_avoid") or "last_avoid"
+        weak_tags = None
+        if source == "weakness":
+            prof = get_nanikiru_profile_summary()
+            weak_tags = prof.get("recommended_training_tags")
         data = generate_nanikiru_problem(
             source=source,
             index=index,
             topic=topic,
+            tag=tag,
+            difficulty=difficulty,
             rule_profile=rule_profile,
+            weak_tags=weak_tags,
         )
         return 200, "application/json; charset=utf-8", json.dumps(data, ensure_ascii=False)
+
+    if m == "GET" and path == "/api/nanikiru/profile":
+        out = {
+            "categories_meta": NANIKIRU_CATEGORIES,
+            "profile": get_nanikiru_profile_summary(),
+        }
+        return 200, "application/json; charset=utf-8", json.dumps(out, ensure_ascii=False)
+
+    if m == "POST" and path == "/api/nanikiru/score_choice":
+        req = _parse_json_body(body_text)
+        scoring = score_nanikiru_choice(
+            ai_analysis=req.get("analysis") or {},
+            chosen_tile34=int(req.get("chosen_tile34", 0)),
+            chosen_aka=bool(req.get("chosen_aka", False)),
+            problem_tags=req.get("tags") or [],
+            has_riichi_threat=bool(req.get("has_riichi_threat", False)),
+        )
+        profile = None
+        if req.get("record_to_profile", True):
+            profile = record_nanikiru_single_choice(tags=req.get("tags") or [], scoring=scoring)
+        return 200, "application/json; charset=utf-8", json.dumps(
+            {"status": "ok", "scoring": scoring, "profile": profile},
+            ensure_ascii=False,
+        )
+
+    if m == "POST" and path == "/api/nanikiru/session/start":
+        req = _parse_json_body(body_text)
+        prof = get_nanikiru_profile_summary()
+        out = create_nanikiru_session(
+            count=int(req.get("count", 5)),
+            mode=str(req.get("mode", "blind_eval")),
+            target_tags=req.get("target_tags"),
+            rule_profile=str(req.get("rule_profile", "last_avoid")),
+            generate_fresh=bool(req.get("generate_fresh", False)),
+            weak_tags_from_profile=prof.get("recommended_training_tags"),
+        )
+        return 200, "application/json; charset=utf-8", json.dumps(out, ensure_ascii=False)
+
+    if m == "POST" and path == "/api/nanikiru/session/submit":
+        req = _parse_json_body(body_text)
+        graded = grade_nanikiru_session(
+            session_id=str(req.get("session_id", "")),
+            answers=req.get("answers") or [],
+        )
+        if graded is None:
+            raise BridgeHTTPError(404, "演習セッションが見つかりません。新しくテストを開始してください。")
+        overall_profile = record_nanikiru_session_result(graded)
+        out = {
+            "status": "ok",
+            "session_id": graded["session_id"],
+            "mode": graded["mode"],
+            "rule_profile": graded["rule_profile"],
+            "report": graded["report"],
+            "overall_profile": overall_profile,
+            "items": graded["items"],
+        }
+        return 200, "application/json; charset=utf-8", json.dumps(out, ensure_ascii=False)
 
     if m == "GET" and path == "/api/nanikiru/list":
         data = [

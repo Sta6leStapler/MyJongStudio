@@ -33,7 +33,7 @@ def add_python_package_to_zip(zf: zipfile.ZipFile, pkg_dir: Path, arc_prefix: st
         dirs[:] = [d for d in dirs if d != "__pycache__" and not d.startswith(".")]
         root_path = Path(root)
         for fn in sorted(files):
-            if not fn.endswith(".py"):
+            if not (fn.endswith(".py") or fn in ("nanikiru_bank.json", "nanikiru_bank.json.gz")):
                 continue
             full_path = root_path / fn
             rel = full_path.relative_to(pkg_dir)

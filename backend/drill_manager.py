@@ -234,81 +234,135 @@ def generate_efficiency_hand(category: str = "1shanten", rule_profile: str = "la
     )
 
 
+TOPIC_TO_NANIKIRU_TAG = {
+    "taatsu_over": "taatsu_over",
+    "speed_vs_value": "speed_vs_value",
+    "isolated_order": "good_shape",
+    "iso_vs_taatsu": "good_shape",
+    "taatsu_compare": "shape_4",
+    "defense_push_fold": "push_fold",
+}
+
+
+def _enrich_curated_with_table_context(payload: Dict[str, Any], item: Dict[str, Any]) -> Dict[str, Any]:
+    """厳選名問にも4家点数・局・河などの実戦卓表示用フィールドを補完する"""
+    from backend.nanikiru.shape_detector import detect_nanikiru_tags
+
+    winds = ["東", "南", "西", "北"]
+    rw = int(payload.get("round_wind", 0))
+    sw = int(payload.get("seat_wind", 0))
+    kyoku_num = (0 - sw) % 4 + 1
+    round_label = f"{'東' if rw == 0 else '南'}{kyoku_num}局"
+    scores = [25000, 25000, 25000, 25000]
+    opps = payload.get("opponents") or []
+    opp_by_seat: Dict[int, Dict[str, Any]] = {}
+    for idx, o in enumerate(opps):
+        s = int(o.get("seat", 2 if idx == 0 else (1 if idx == 1 else 3)))
+        opp_by_seat[s] = o
+
+    players = [
+        {
+            "seat": 0,
+            "name": f"自家（{winds[sw]}家）",
+            "short_name": "自家",
+            "wind": sw,
+            "wind_name": winds[sw],
+            "score": scores[0],
+            "rank": 1,
+            "is_dealer": (sw == 0),
+            "is_riichi": False,
+            "river": [],
+            "melds": [],
+        }
+    ]
+    seat_labels = {1: "下家", 2: "対家", 3: "上家"}
+    for s in (1, 2, 3):
+        ow = (sw + s) % 4
+        o = opp_by_seat.get(s)
+        river = []
+        if o:
+            raw_d = o.get("discards") or [t34 * 4 + 1 for t34 in (o.get("safe_tiles34") or [])]
+            for r_idx, tid in enumerate(raw_d):
+                is_r = bool(o.get("is_riichi", False) and r_idx == len(raw_d) - 1)
+                river.append({
+                    "tile136": int(tid),
+                    "tile": tile136_to_dict(int(tid)),
+                    "turn": r_idx + 1,
+                    "is_tsumogiri": False,
+                    "is_riichi": is_r,
+                })
+        players.append({
+            "seat": s,
+            "name": o.get("name", f"{seat_labels[s]}（{winds[ow]}家）") if o else f"{seat_labels[s]}（{winds[ow]}家）",
+            "short_name": seat_labels[s],
+            "wind": ow,
+            "wind_name": winds[ow],
+            "score": scores[s],
+            "rank": s + 1,
+            "is_dealer": (ow == 0),
+            "is_riichi": bool(o.get("is_riichi", False)) if o else False,
+            "river": river,
+            "melds": (o.get("melds") or []) if o else [],
+        })
+
+    hand136 = [t["id"] for t in payload["hand"]]
+    tag_info = detect_nanikiru_tags(
+        tiles136=hand136,
+        ai_analysis=payload["analysis"],
+        opponents=opps,
+        round_wind=rw,
+        kyoku_index=rw * 4 + kyoku_num - 1,
+        scores=scores,
+    )
+    payload.update({
+        "problem_id": f"nk_curated_{item.get('topic', 'std')}_{abs(hash(payload['hand_str'])) % 100000}",
+        "source": "curated",
+        "round_label": round_label,
+        "honba": 0,
+        "riichi_sticks": 1 if any(o.get("is_riichi") for o in opps) else 0,
+        "scores": scores,
+        "my_rank": 1,
+        "players": players,
+        "tags": tag_info["tags"],
+        "primary_tag": tag_info["primary_tag"],
+        "shape_notes": tag_info["shape_notes"],
+        "difficulty": tag_info["difficulty"],
+    })
+    return payload
+
+
 def generate_nanikiru_problem(
     source: str = "mixed",
     index: Optional[int] = None,
     topic: Optional[str] = None,
+    tag: Optional[str] = None,
+    difficulty: Optional[str] = None,
     rule_profile: str = "last_avoid",
+    weak_tags: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
-    実戦「何切る」問題を取得する（6大悩みポイント別指定・厳選名問・自動生成）
+    実戦「何切る」問題を取得する。
+    - source='bank' / 'mixed': 事前生成済み実戦シミュレーション問題バンク(MIAI事前評価済み)から高速出題
+    - source='live': ランダム配牌からリアルタイム実戦進行シミュレーションで新規生成
+    - source='weakness': プレイヤーの苦手カテゴリから集中出題
+    - source='curated': 従来の厳選名問コレクションから出題（フル卓表示データ付き）
     """
-    if topic:
-        matching = [p for p in CURATED_NANIKIRU_PROBLEMS if p.get("topic") == topic]
-        if matching and random.random() < 0.7:
-            item = random.choice(matching)
-            h_str = item.get("full_hand_str") or item["hand_str"]
-            tiles136 = parse_hand_string_to_136(h_str)
-            dora_ind136 = parse_hand_string_to_136(item.get("dora_indicator_str", "1m"))[:1]
-            return build_problem_payload(
-                tiles136=tiles136,
-                dora_indicators136=dora_ind136,
-                title=item["title"],
-                category=item["category"],
-                round_wind=item.get("round_wind", 0),
-                seat_wind=item.get("seat_wind", 0),
-                turn=item.get("turn", 6),
-                opponents=item.get("opponents", []),
-                hint=item.get("hint", ""),
-                rule_profile=rule_profile,
-            )
-        elif topic == "defense_push_fold":
-            # 相手の河と危険度を読む問題を動的生成
-            prob = generate_efficiency_hand("1shanten", rule_profile=rule_profile)
-            deck_rem = list(range(34))
-            random.shuffle(deck_rem)
-            riichi_discards34 = deck_rem[:9]
-            prob["opponents"] = [
-                {
-                    "name": "対家（リーチ）",
-                    "is_riichi": True,
-                    "discards": [t34 * 4 for t34 in riichi_discards34],
-                    "safe_tiles34": riichi_discards34,
-                    "melds": [],
-                }
-            ]
-            prob["title"] = "⑥ 河からの危険度・押し引き実戦ドリル"
-            prob["category"] = "⑥ 危険度・押し引き"
-            prob["turn"] = random.randint(9, 13)
-            tiles136 = [t["id"] for t in prob["hand"]]
-            dora136 = [d["id"] for d in prob["dora_indicators"]]
-            visible34 = [0] * 34
-            for d in dora136:
-                visible34[d // 4] += 1
-            for t34 in riichi_discards34:
-                visible34[t34] = min(4, visible34[t34] + 1)
-            prob["analysis"] = evaluate_hand_with_ai(
-                tiles136=tiles136,
-                dora_indicators136=dora136,
-                visible34=visible34,
-                opponents=prob["opponents"],
-                round_wind=prob["round_wind"],
-                seat_wind=prob["seat_wind"],
-                turn=prob["turn"],
-                rule_profile=rule_profile,
-            )
-            return prob
+    from backend.nanikiru.bank import load_nanikiru_bank, pick_bank_or_simulated_problem
 
-    if source == "curated" or (source == "mixed" and random.random() < 0.6):
+    resolved_tag = tag or (TOPIC_TO_NANIKIRU_TAG.get(topic) if topic else None)
+
+    if source == "curated":
         if index is not None and 0 <= index < len(CURATED_NANIKIRU_PROBLEMS):
             item = CURATED_NANIKIRU_PROBLEMS[index]
+        elif topic:
+            matching = [p for p in CURATED_NANIKIRU_PROBLEMS if p.get("topic") == topic]
+            item = random.choice(matching) if matching else random.choice(CURATED_NANIKIRU_PROBLEMS)
         else:
             item = random.choice(CURATED_NANIKIRU_PROBLEMS)
-
         h_str = item.get("full_hand_str") or item["hand_str"]
         tiles136 = parse_hand_string_to_136(h_str)
         dora_ind136 = parse_hand_string_to_136(item.get("dora_indicator_str", "1m"))[:1]
-        return build_problem_payload(
+        payload = build_problem_payload(
             tiles136=tiles136,
             dora_indicators136=dora_ind136,
             title=item["title"],
@@ -320,43 +374,41 @@ def generate_nanikiru_problem(
             hint=item.get("hint", ""),
             rule_profile=rule_profile,
         )
+        return _enrich_curated_with_table_context(payload, item)
 
-    prob = generate_efficiency_hand("1shanten", rule_profile=rule_profile)
-    if random.random() < 0.4:
-        deck_rem = list(range(34))
-        random.shuffle(deck_rem)
-        riichi_discards34 = deck_rem[:8]
-        prob["opponents"] = [
-            {
-                "name": "対家（リーチ）",
-                "is_riichi": True,
-                "discards": [t34 * 4 for t34 in riichi_discards34],
-                "safe_tiles34": riichi_discards34,
-                "melds": [],
-            }
-        ]
-        prob["title"] = "実戦場況：他家リーチに対する河の安全度と押し引き判断"
-        prob["category"] = "⑥ 危険度・押し引き"
-        prob["turn"] = random.randint(8, 12)
-        tiles136 = [t["id"] for t in prob["hand"]]
-        dora136 = [d["id"] for d in prob["dora_indicators"]]
-        visible34 = [0] * 34
-        for d in dora136:
-            visible34[d // 4] += 1
-        for t34 in riichi_discards34:
-            visible34[t34] = min(4, visible34[t34] + 1)
-        prob["analysis"] = evaluate_hand_with_ai(
-            tiles136=tiles136,
-            dora_indicators136=dora136,
-            visible34=visible34,
-            opponents=prob["opponents"],
-            round_wind=prob["round_wind"],
-            seat_wind=prob["seat_wind"],
-            turn=prob["turn"],
+    if source == "live":
+        return pick_bank_or_simulated_problem(
+            tag=resolved_tag,
             rule_profile=rule_profile,
+            prefer_live=True,
+            difficulty=difficulty,
         )
 
-    return prob
+    if source == "weakness":
+        w_tag = resolved_tag or (random.choice(weak_tags) if weak_tags else "shape_4")
+        return pick_bank_or_simulated_problem(
+            tag=w_tag,
+            rule_profile=rule_profile,
+            prefer_live=False,
+            difficulty=difficulty,
+        )
+
+    # source == "bank" or "mixed": 事前生成実戦バンクを優先（高速＆フル実戦場況＆MIAI評価）
+    if load_nanikiru_bank():
+        return pick_bank_or_simulated_problem(
+            tag=resolved_tag,
+            rule_profile=rule_profile,
+            prefer_live=False,
+            difficulty=difficulty,
+        )
+
+    # バンク未生成時のフォールバック: リアルタイム実戦シミュレーション
+    return pick_bank_or_simulated_problem(
+        tag=resolved_tag,
+        rule_profile=rule_profile,
+        prefer_live=True,
+        difficulty=difficulty,
+    )
 
 
 def build_problem_payload(

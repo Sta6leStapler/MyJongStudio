@@ -405,34 +405,9 @@ async function setRuleProfile(newRule) {
     await loadPaifuReview(state.paifuCurrentMatchId, normalized, true);
   }
 
-  // 3. 何切る問題が表示中の場合は同じ局面を新ルールで再評価
-  if (state.nanikiruProblem) {
-    try {
-      const p = state.nanikiruProblem;
-      const doraCode = p.dora_indicators?.[0]?.code || "1m";
-      const res = await fetch("/api/efficiency/analyze", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          hand_str: p.hand_str,
-          dora_str: doraCode,
-          round_wind: p.round_wind || 0,
-          seat_wind: p.seat_wind || 0,
-          turn: p.turn || 6,
-          opponents: p.opponents || [],
-          title: p.title,
-          category: p.category,
-          hint: p.hint || "",
-          rule_profile: normalized,
-        }),
-      });
-      if (res.ok) {
-        state.nanikiruProblem = await res.json();
-        renderNanikiruProblem(state.nanikiruAnswered ? state.nanikiruProblem.analysis?.best_choice?.tile : null);
-      }
-    } catch (e) {
-      // ignore
-    }
+  // 3. 何切るスタジオが表示中の場合は新ルールプロファイルを反映
+  if (typeof window.onNanikiruRuleProfileChanged === "function") {
+    await window.onNanikiruRuleProfileChanged(normalized);
   }
 
   // 4. 牌効率トレーナー／計算機が表示中の場合は同じ手牌を新ルールで再評価
@@ -940,8 +915,12 @@ function switchTab(tab, opts = {}) {
     loadDiagnosticLauncherSummary();
   } else if (tab === "match" && !state.matchData) {
     fetchMatchState();
-  } else if (tab === "nanikiru" && !state.nanikiruProblem) {
-    loadNewNanikiru("mixed");
+  } else if (tab === "nanikiru") {
+    if (typeof window.initNanikiruTab === "function") {
+      window.initNanikiruTab();
+    } else if (!state.nanikiruProblem) {
+      loadNewNanikiru("mixed");
+    }
   } else if (tab === "riichi-reading") {
     if (typeof window.initRiichiReadingTab === "function") {
       window.initRiichiReadingTab();
@@ -3608,232 +3587,23 @@ document.getElementById("btn-bookmark-match").addEventListener("click", async ()
   alert("現在の手牌・局面をブックマークに保存しました！（成績・復習タブからいつでも解析できます）");
 });
 
-// ==================== 4. 実戦「何切る」ドリルモード ====================
+// ==================== 4. 実戦「何切る」ドリルモード（nanikiru.js へモジュール分離済） ====================
+// 互換ラッパー: 旧イベントの重複登録を避けつつ nanikiru.js の関数へ委譲する
 async function initCuratedSelector() {
-  const res = await fetch("/api/nanikiru/list");
-  const list = await res.json();
-  const sel = document.getElementById("select-nk-curated");
-  list.forEach((item) => {
-    const opt = document.createElement("option");
-    opt.value = item.index;
-    opt.textContent = `#${item.index + 1} [${item.category}] ${item.title}`;
-    sel.appendChild(opt);
-  });
-  sel.addEventListener("change", () => {
-    if (sel.value !== "") {
-      loadNewNanikiru("curated", parseInt(sel.value, 10));
-    }
-  });
-
-  // 6大悩みテーマ別ボタンのイベント登録
-  document.querySelectorAll(".btn-topic").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      document.querySelectorAll(".btn-topic").forEach((b) => b.classList.remove("active-topic"));
-      btn.classList.add("active-topic");
-      loadNewNanikiru("mixed", null, btn.dataset.topic);
-    });
-  });
+  if (typeof window.initCuratedSelector === "function" && window.initCuratedSelector !== initCuratedSelector) {
+    return window.initCuratedSelector();
+  }
 }
 
 async function loadNewNanikiru(source = "mixed", index = null, topic = null) {
-  let url = `/api/nanikiru/new?source=${source}&rule_profile=${encodeURIComponent(state.ruleProfile)}`;
-  if (index !== null) url += `&index=${index}`;
-  if (topic) url += `&topic=${topic}`;
-  const res = await fetch(url);
-  state.nanikiruProblem = await res.json();
-  state.nanikiruAnswered = false;
-  renderNanikiruProblem();
+  if (typeof window.loadNewNanikiru === "function" && window.loadNewNanikiru !== loadNewNanikiru) {
+    return window.loadNewNanikiru(source, index, topic);
+  }
 }
 
-function renderNanikiruProblem(chosenTile = null) {
-  const prob = state.nanikiruProblem;
-  if (!prob) return;
-
-  const winds = ["東", "南", "西", "北"];
-  document.getElementById("nk-title").textContent = prob.title;
-  document.getElementById("nk-category-tag").textContent = prob.category;
-  document.getElementById("nk-winds").textContent = `${winds[prob.round_wind]}場 ${winds[prob.seat_wind]}家`;
-  document.getElementById("nk-turn").textContent = `${prob.turn}巡目`;
-  document.getElementById("nk-shanten-text").textContent = formatShantenLabel(prob.analysis.current_shanten);
-
-  const doraWrap = document.getElementById("nk-dora-ind");
-  doraWrap.innerHTML = "";
-  (prob.dora_indicators || []).forEach((d) => {
-    doraWrap.appendChild(createTileElement(d, { small: true }));
-  });
-  document.getElementById("nk-dora-name").textContent = (prob.dora_tiles || []).map((t) => t.name).join("・");
-
-  // 他家リーチ情報と他家の河（捨て牌）の視覚表示
-  const oppBox = document.getElementById("nk-opponents-box");
-  if (prob.opponents && prob.opponents.length > 0) {
-    oppBox.classList.remove("hidden");
-    const opp = prob.opponents[0];
-    oppBox.innerHTML = `
-      <div style="margin-bottom:6px;">
-        <strong>⚠️ 場況警戒: ${opp.name} がリーチ宣言中！</strong>
-        <span style="font-size:0.82rem; color:#fecdd3;">（以下の河から現物・スジ・中スジ・危険牌を読み取って押し引きを判断しましょう）</span>
-      </div>
-      <div id="nk-opp-river-tiles" class="mini-tiles-row"></div>`;
-    const oppRiverWrap = oppBox.querySelector("#nk-opp-river-tiles");
-    const safe34List = opp.safe_tiles34 || [];
-    safe34List.forEach((t34) => {
-      const suit = t34 < 9 ? "m" : t34 < 18 ? "p" : t34 < 27 ? "s" : "z";
-      const num = t34 < 27 ? (t34 % 9) + 1 : t34 - 27 + 1;
-      const name =
-        suit === "m"
-          ? MAN_KANJI[num - 1] + "萬"
-          : suit === "p"
-          ? num + "筒"
-          : suit === "s"
-          ? num + "索"
-          : HONOR_KANJI[num - 1];
-      oppRiverWrap.appendChild(
-        createTileElement(
-          { id: t34 * 4 + 1, tile34: t34, suit, num, aka: false, name },
-          { small: true }
-        )
-      );
-    });
-  } else {
-    oppBox.classList.add("hidden");
-  }
-
-  const hintBox = document.getElementById("nk-hint-box");
-  hintBox.textContent = prob.hint ? `💡 ヒント: ${prob.hint}` : "💡 場況・打点・受け入れ枚数・良形変化を総合的に比較して最善の一打を選びましょう。";
-
-  const cands = prob.analysis.candidates || [];
-  const candMap = {};
-  cands.forEach((c) => {
-    candMap[`${c.tile.tile34}_${c.tile.aka ? 1 : 0}`] = c;
-    if (!candMap[c.tile.tile34]) candMap[c.tile.tile34] = c;
-  });
-
-  const handEl = document.getElementById("nk-hand-container");
-  handEl.innerHTML = "";
-  prob.hand.forEach((tile) => {
-    const key = `${tile.tile34}_${tile.aka ? 1 : 0}`;
-    const cand = candMap[key] || candMap[tile.tile34];
-    const isBest = state.nanikiruAnswered && cand && cand.rank === 1;
-    const isChosen = state.nanikiruAnswered && chosenTile && chosenTile.id === tile.id;
-
-    handEl.appendChild(
-      createTileElement(tile, {
-        clickable: !state.nanikiruAnswered,
-        showAiBar: state.nanikiruAnswered,
-        aiCandidate: cand,
-        highlightBest: isBest,
-        highlightChosen: isChosen && !isBest,
-        onClick: (t) => answerNanikiru(t),
-      })
-    );
-  });
-
-  const resCard = document.getElementById("nk-result-card");
-  if (!state.nanikiruAnswered) {
-    resCard.classList.add("hidden");
-    return;
-  }
-
-  resCard.classList.remove("hidden");
-  const bestCand = prob.analysis.best_choice;
-  const userKey = `${chosenTile.tile34}_${chosenTile.aka ? 1 : 0}`;
-  const userCand = candMap[userKey] || candMap[chosenTile.tile34];
-
-  const banner = document.getElementById("nk-verdict-banner");
-  const isOptimal = userCand && bestCand && userCand.tile.tile34 === bestCand.tile.tile34 && userCand.tile.aka === bestCand.tile.aka;
-
-  playSFX("tileDiscard");
-  setTimeout(() => playSFX(isOptimal ? "correct" : "wrong"), 90);
-
-  if (isOptimal) {
-    banner.className = "verdict-banner optimal";
-    banner.innerHTML = `⭕ 大正解！ AI最推奨の <strong>【打 ${chosenTile.name}】</strong>（推奨度 ${bestCand.ai_prob}%）と完全一致しました！`;
-  } else if (userCand && userCand.rank === 2 && userCand.ai_prob >= 20) {
-    banner.className = "verdict-banner suboptimal";
-    banner.innerHTML = `🔺 おしい！（次点候補） あなたの選択: <strong>【打 ${chosenTile.name}】</strong>（推奨度 ${userCand.ai_prob}%） ／ AI最推奨: <strong>【打 ${bestCand.tile.name}】</strong>（推奨度 ${bestCand.ai_prob}%）`;
-  } else {
-    banner.className = "verdict-banner mistake";
-    banner.innerHTML = `❌ 疑問手（苦手リストに自動記録されました） あなたの選択: <strong>【打 ${chosenTile.name}】</strong>（推奨度 ${userCand ? userCand.ai_prob : 0}%） ／ AI最推奨: <strong>【打 ${bestCand.tile.name}】</strong>（推奨度 ${bestCand.ai_prob}%）`;
-  }
-
-  document.getElementById("nk-ai-commentary").innerHTML = formatMarkdownBold(prob.analysis.commentary);
-  renderFocusAdvices(prob.analysis.focus_advices || [], "nk-focus-advices");
-
-  const tbody = document.querySelector("#nk-candidates-table tbody");
-  tbody.innerHTML = "";
-  cands.forEach((c) => {
-    const tr = document.createElement("tr");
-    if (c.rank === 1) tr.className = "row-best";
-    else if (userCand && c.tile.id === userCand.tile.id) tr.className = "row-user-choice";
-
-    const ukeireContainer = document.createElement("div");
-    ukeireContainer.className = "mini-tiles-row";
-    (c.ukeire_tiles || []).slice(0, 12).forEach((u) => {
-      ukeireContainer.appendChild(createTileElement(u.tile, { small: true }));
-    });
-
-    const tagsHtml = (c.tags || []).map((tg) => `<span class="tag-badge">${tg}</span>`).join("");
-
-    tr.innerHTML = `
-      <td><strong>#${c.rank}</strong></td>
-      <td><strong>${c.tile.name}</strong></td>
-      <td>
-        <div class="prob-bar-inline">
-          <div class="prob-bar-track"><div class="prob-bar-fill" style="width:${Math.min(100, c.ai_prob)}%"></div></div>
-          <strong>${c.ai_prob}%</strong>
-        </div>
-        <div>${tagsHtml}</div>
-      </td>
-      <td>${c.shanten_after === 0 ? "聴牌" : c.shanten_after + "向聴"}</td>
-      <td><strong>${c.ukeire_types}種 ${c.ukeire_count}枚</strong></td>
-      <td>${c.shanten_after <= 1 ? c.good_shape_rate + "%" : "-"}</td>
-      <td>${c.est_points.toLocaleString()}点</td>
-      <td title="${c.safety.detail_reason || ""}">${c.safety.danger_pct}% (${c.safety.safety_tag})</td>
-      <td class="uk-cell"></td>`;
-    tr.querySelector(".uk-cell").appendChild(ukeireContainer);
-    tbody.appendChild(tr);
-  });
+function renderNanikiruProblem() {
+  // nanikiru.js が描画を管理
 }
-
-async function answerNanikiru(chosenTile) {
-  if (state.nanikiruAnswered) return;
-  state.nanikiruAnswered = true;
-  renderNanikiruProblem(chosenTile);
-
-  const prob = state.nanikiruProblem;
-  const best = prob.analysis.best_choice;
-  const isOptimal = best && chosenTile.tile34 === best.tile.tile34 && chosenTile.aka === best.tile.aka;
-
-  await fetch("/api/drill/record", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      mode: "nanikiru",
-      is_optimal: isOptimal,
-      problem_data: {
-        title: prob.title,
-        category: prob.category,
-        hand_str: prob.hand_str,
-        dora_str: prob.dora_indicators?.[0]?.code || "1m",
-        turn: prob.turn,
-        opponents: prob.opponents || [],
-      },
-      chosen_code: chosenTile.code,
-      best_code: best ? best.tile.code : "",
-      rule_profile: state.ruleProfile,
-    }),
-  });
-  refreshMistakeBadge();
-}
-
-document.getElementById("btn-nk-mixed").addEventListener("click", () => {
-  document.querySelectorAll(".btn-topic").forEach((b) => b.classList.remove("active-topic"));
-  loadNewNanikiru("mixed");
-});
-document.getElementById("btn-nk-curated").addEventListener("click", () => {
-  document.querySelectorAll(".btn-topic").forEach((b) => b.classList.remove("active-topic"));
-  loadNewNanikiru("curated");
-});
 
 // ==================== 5. 牌効率トレーナー＆計算機モード ====================
 async function loadNewEfficiency(category = "1shanten") {
