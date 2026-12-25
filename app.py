@@ -57,6 +57,11 @@ from backend.opening_strategy import (
     generate_opening_strategy_problem,
     evaluate_opening_strategy_answer,
 )
+from backend.genma_theory import (
+    evaluate_genma_quiz_answer,
+    generate_genma_quiz,
+    get_all_reference_tables,
+)
 
 app = FastAPI(title="雀神スタジオ - Local Mahjong AI & Training Suite")
 
@@ -197,6 +202,11 @@ class NanikiruScoreChoiceRequest(BaseModel):
     tags: Optional[List[str]] = None
     has_riichi_threat: bool = False
     record_to_profile: bool = True
+
+
+class GenmaQuizSubmitRequest(BaseModel):
+    quiz_id: str
+    selected_choice_id: str
 
 
 
@@ -699,6 +709,38 @@ def api_opening_strategy_submit(req: OpeningStrategySubmitRequest):
         "evaluation": evaluation.to_dict(),
         "solution": problem.to_solution_dict(),
     }
+
+
+# --- 現代麻雀技術論 比較クイズ＆優先度早見表API ---
+
+@app.get("/api/genma/tables")
+def api_genma_tables():
+    return get_all_reference_tables()
+
+
+@app.get("/api/genma/quiz/new")
+def api_genma_quiz_new(category: str = "mixed", choices: int = 2):
+    cat = (category or "mixed").strip().lower()
+    if cat not in ("mixed", "isolated", "betaori", "push_fold"):
+        raise HTTPException(
+            status_code=400,
+            detail="category は 'mixed', 'isolated', 'betaori', 'push_fold' のいずれかを指定してください",
+        )
+    return generate_genma_quiz(category=cat, choices=max(2, min(3, int(choices))))
+
+
+@app.post("/api/genma/quiz/submit")
+def api_genma_quiz_submit(req: GenmaQuizSubmitRequest):
+    result = evaluate_genma_quiz_answer(
+        quiz_id=req.quiz_id,
+        selected_choice_id=req.selected_choice_id,
+    )
+    if result is None:
+        raise HTTPException(
+            status_code=404,
+            detail="クイズデータが見つかりません。新しい問題を出題してください。",
+        )
+    return result
 
 
 

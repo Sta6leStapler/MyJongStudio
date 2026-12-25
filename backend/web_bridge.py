@@ -44,6 +44,11 @@ from backend.opening_strategy import (
     evaluate_opening_strategy_answer,
     generate_opening_strategy_problem,
 )
+from backend.genma_theory import (
+    evaluate_genma_quiz_answer,
+    generate_genma_quiz,
+    get_all_reference_tables,
+)
 from backend.storage import (
     DATA_DIR,
     STORAGE_PATH,
@@ -709,6 +714,31 @@ def _dispatch(
             "solution": problem.to_solution_dict(),
         }
         return 200, "application/json; charset=utf-8", json.dumps(out, ensure_ascii=False)
+
+    # ---------- 現代麻雀技術論 比較クイズ＆優先度早見表 ----------
+    if m == "GET" and path == "/api/genma/tables":
+        return 200, "application/json; charset=utf-8", json.dumps(get_all_reference_tables(), ensure_ascii=False)
+
+    if m == "GET" and path == "/api/genma/quiz/new":
+        category = (_q_one(qs, "category", "mixed") or "mixed").strip().lower()
+        choices = _parse_int(_q_one(qs, "choices"), 2) or 2
+        if category not in ("mixed", "isolated", "betaori", "push_fold"):
+            raise BridgeHTTPError(
+                400,
+                "category は 'mixed', 'isolated', 'betaori', 'push_fold' のいずれかを指定してください",
+            )
+        out = generate_genma_quiz(category=category, choices=max(2, min(3, choices)))
+        return 200, "application/json; charset=utf-8", json.dumps(out, ensure_ascii=False)
+
+    if m == "POST" and path == "/api/genma/quiz/submit":
+        req = _parse_json_body(body_text)
+        result = evaluate_genma_quiz_answer(
+            quiz_id=str(req.get("quiz_id", "")),
+            selected_choice_id=str(req.get("selected_choice_id", "")),
+        )
+        if result is None:
+            raise BridgeHTTPError(404, "クイズデータが見つかりません。新しい問題を出題してください。")
+        return 200, "application/json; charset=utf-8", json.dumps(result, ensure_ascii=False)
 
     raise BridgeHTTPError(404, f"未対応のAPIエンドポイントです: {m} {path}")
 

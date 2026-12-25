@@ -75,6 +75,7 @@
       <button class="nav-btn" data-tab="nanikiru"><span class="nav-full">🧠 実戦「何切る」ドリル</span><span class="nav-short"><span class="nav-ico">🧠</span><span>何切る</span></span></button>
       <button class="nav-btn" data-tab="riichi-reading"><span class="nav-full">🎯 リーチ待ち読み</span><span class="nav-short"><span class="nav-ico">🎯</span><span>待ち読み</span></span></button>
       <button class="nav-btn" data-tab="opening-strategy"><span class="nav-full">🧭 配牌・序盤判断</span><span class="nav-short"><span class="nav-ico">🧭</span><span>序盤</span></span></button>
+      <button class="nav-btn" data-tab="genma-theory"><span class="nav-full">📖 現代麻雀技術論</span><span class="nav-short"><span class="nav-ico">📖</span><span>技術論</span></span></button>
       <button class="nav-btn" data-tab="efficiency"><span class="nav-full">📐 牌効率トレーナー＆計算機</span><span class="nav-short"><span class="nav-ico">📐</span><span>牌効率</span></span></button>
       <button class="nav-btn" data-tab="dashboard"><span class="nav-full">📊 統合カルテ・苦手復習 (<span id="nav-mistake-count">0</span>)</span><span class="nav-short"><span class="nav-ico">📊</span><span>カルテ<b id="nav-mistake-count-mobile"></b></span></span></button>
     </nav>
@@ -1119,6 +1120,74 @@
       </div>
     </section>
 
+    <!-- ==================== 2.8. 現代麻雀技術論 比較クイズ＆優先度早見表タブ ==================== -->
+    <section id="tab-genma-theory" class="tab-panel">
+      <div class="gm-layout">
+        <div class="panel-card gm-header-card">
+          <div class="gm-header-top">
+            <div>
+              <h2 style="margin:0;">📖 『現代麻雀技術論』 比較クイズ ＆ 優先度早見表</h2>
+              <p class="subtitle">孤立牌の切り順・ベタオリ安全度ランク・押し引き基準（形×打点×巡目×親子）をランダム比較クイズでひたすら反復し、早見表で即確認できます。</p>
+            </div>
+            <div class="gm-view-tabs" role="tablist">
+              <button type="button" class="btn btn-primary btn-sm gm-view-btn active" data-gm-view="quiz">⚡ ひたすら比較クイズ</button>
+              <button type="button" class="btn btn-outline btn-sm gm-view-btn" data-gm-view="tables">📊 優先度・基準 早見表</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- ========== ビュー1: エンドレス比較クイズ ========== -->
+        <div id="gm-panel-quiz">
+          <div class="panel-card gm-quiz-card">
+            <div class="gm-quiz-toolbar">
+              <div class="gm-cat-group" role="group" aria-label="出題分野">
+                <button type="button" class="btn btn-primary btn-sm gm-cat-btn active" data-cat="mixed">🎲 全分野MIX</button>
+                <button type="button" class="btn btn-outline btn-sm gm-cat-btn" data-cat="isolated">🀄 孤立牌切り順</button>
+                <button type="button" class="btn btn-outline btn-sm gm-cat-btn" data-cat="betaori">🛡️ ベタオリ安全度</button>
+                <button type="button" class="btn btn-outline btn-sm gm-cat-btn" data-cat="push_fold">⚖️ 押し引き基準</button>
+              </div>
+              <div class="gm-quiz-opts-right">
+                <div class="gm-choice-toggle" title="孤立牌・ベタオリ比較の選択肢数">
+                  <button type="button" class="btn btn-secondary btn-xs gm-choice-cnt-btn active" data-choices="2">2択</button>
+                  <button type="button" class="btn btn-outline btn-xs gm-choice-cnt-btn" data-choices="3">3択</button>
+                </div>
+                <label class="gm-autonext-label" title="正解時に自動で次の問題へ進みます">
+                  <input type="checkbox" id="gm-toggle-autonext" />
+                  <span>正解で自動次問</span>
+                </label>
+                <button type="button" id="btn-gm-reset-stats" class="btn btn-outline btn-xs">↺ 成績リセット</button>
+              </div>
+            </div>
+
+            <div id="gm-stats-bar" class="gm-stats-bar"></div>
+
+            <div class="gm-question-box">
+              <div class="gm-question-meta">
+                <span id="gm-quiz-cat-badge" class="gm-cat-badge">🀄 孤立牌の切り順比較</span>
+                <div id="gm-quiz-badges" class="gm-sit-badges"></div>
+              </div>
+              <h3 id="gm-quiz-prompt" class="gm-quiz-prompt">問題を読み込み中...</h3>
+              <div id="gm-quiz-options" class="gm-options-grid cols-2"></div>
+            </div>
+
+            <div id="gm-quiz-feedback" class="gm-quiz-feedback hidden"></div>
+          </div>
+        </div>
+
+        <!-- ========== ビュー2: 現代麻雀技術論 優先度早見表 ========== -->
+        <div id="gm-panel-tables" class="hidden">
+          <div class="panel-card">
+            <div class="gm-table-tabs" role="tablist">
+              <button type="button" class="btn btn-primary btn-sm gm-table-tab-btn active" data-ref-tab="isolated">🀄 孤立牌 切り順優先度表</button>
+              <button type="button" class="btn btn-outline btn-sm gm-table-tab-btn" data-ref-tab="betaori">🛡️ ベタオリ安全度ランク表</button>
+              <button type="button" class="btn btn-outline btn-sm gm-table-tab-btn" data-ref-tab="push_fold">⚖️ 押し引き判断基準マトリクス</button>
+            </div>
+            <div id="gm-table-mount" class="gm-table-mount"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- ==================== 3. 牌効率トレーナー＆計算機タブ ==================== -->
     <section id="tab-efficiency" class="tab-panel">
       <div class="drill-layout">
@@ -1328,6 +1397,7 @@
   <script src="./nanikiru.js?v=20261216q"></script>
   <script src="./riichi_reading.js?v=20261216q"></script>
   <script src="./opening_strategy.js?v=20261216q"></script>
+  <script src="./genma_theory.js?v=20261216q"></script>
 </body>
 </html>
 

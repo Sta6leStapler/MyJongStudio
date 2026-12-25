@@ -929,6 +929,10 @@ function switchTab(tab, opts = {}) {
     if (typeof window.initOpeningStrategyTab === "function") {
       window.initOpeningStrategyTab();
     }
+  } else if (tab === "genma-theory") {
+    if (typeof window.initGenmaTheoryTab === "function") {
+      window.initGenmaTheoryTab();
+    }
   } else if (tab === "efficiency" && !state.efficiencyProblem) {
     loadNewEfficiency("1shanten");
   } else if (tab === "dashboard") {
@@ -4997,7 +5001,7 @@ window.addEventListener("DOMContentLoaded", () => {
   // 誤リロード・アプリ再起動時も直前に開いていたタブ（特に対局中）へ自動復帰する
   try {
     const savedTab = localStorage.getItem("janshin_active_tab_v1");
-    const allowedTabs = new Set(["diagnostic", "match", "nanikiru", "riichi-reading", "opening-strategy", "efficiency", "dashboard"]);
+    const allowedTabs = new Set(["diagnostic", "match", "nanikiru", "riichi-reading", "opening-strategy", "genma-theory", "efficiency", "dashboard"]);
     if (savedTab && allowedTabs.has(savedTab) && savedTab !== state.activeTab) {
       switchTab(savedTab, { silent: true });
     }
