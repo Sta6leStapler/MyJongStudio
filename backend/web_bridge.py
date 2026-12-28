@@ -722,12 +722,18 @@ def _dispatch(
     if m == "GET" and path == "/api/genma/quiz/new":
         category = (_q_one(qs, "category", "mixed") or "mixed").strip().lower()
         choices = _parse_int(_q_one(qs, "choices"), 2) or 2
-        if category not in ("mixed", "isolated", "betaori", "push_fold"):
+        subgroup = (_q_one(qs, "subgroup", "all") or "all").strip().lower()
+        if category not in ("mixed", "isolated", "isolated_detailed", "betaori", "push_fold"):
             raise BridgeHTTPError(
                 400,
-                "category は 'mixed', 'isolated', 'betaori', 'push_fold' のいずれかを指定してください",
+                "category は 'mixed', 'isolated', 'isolated_detailed', 'betaori', 'push_fold' のいずれかを指定してください",
             )
-        out = generate_genma_quiz(category=category, choices=max(2, min(3, choices)))
+        if subgroup not in ("all", "19", "28", "37"):
+            raise BridgeHTTPError(
+                400,
+                "subgroup は 'all', '19', '28', '37' のいずれかを指定してください",
+            )
+        out = generate_genma_quiz(category=category, choices=max(2, min(3, choices)), subgroup=subgroup)
         return 200, "application/json; charset=utf-8", json.dumps(out, ensure_ascii=False)
 
     if m == "POST" and path == "/api/genma/quiz/submit":

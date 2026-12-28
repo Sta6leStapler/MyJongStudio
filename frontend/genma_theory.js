@@ -7,7 +7,14 @@
       const raw = localStorage.getItem(STATS_STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed.total === "number") return parsed;
+        if (parsed && typeof parsed.total === "number") {
+          if (!parsed.byCat) parsed.byCat = {};
+          if (!parsed.byCat.isolated) parsed.byCat.isolated = { total: 0, correct: 0 };
+          if (!parsed.byCat.isolated_detailed) parsed.byCat.isolated_detailed = { total: 0, correct: 0 };
+          if (!parsed.byCat.betaori) parsed.byCat.betaori = { total: 0, correct: 0 };
+          if (!parsed.byCat.push_fold) parsed.byCat.push_fold = { total: 0, correct: 0 };
+          return parsed;
+        }
       }
     } catch (_) {}
     return {
@@ -17,6 +24,7 @@
       bestStreak: 0,
       byCat: {
         isolated: { total: 0, correct: 0 },
+        isolated_detailed: { total: 0, correct: 0 },
         betaori: { total: 0, correct: 0 },
         push_fold: { total: 0, correct: 0 },
       },
@@ -33,6 +41,7 @@
     initialized: false,
     view: "quiz", // "quiz" | "tables"
     category: "mixed",
+    subgroup: "all", // "all" | "19" | "28" | "37" (isolated_detailed 用)
     choices: 2,
     autoNext: false,
     autoNextTimer: null,
@@ -41,7 +50,8 @@
     submitting: false,
     lastResult: null,
     tablesData: null,
-    activeTableTab: "isolated", // "isolated" | "betaori" | "push_fold"
+    activeTableTab: "isolated", // "isolated" | "isolated_detailed" | "betaori" | "push_fold"
+    activeDetailedGroup: "19", // "19" | "28" | "37"
     activeMatrixKey: "child_vs_child",
     highlightRefIds: new Set(),
     stats: loadSavedStats(),
@@ -129,7 +139,8 @@
         <span>連続正解: <strong class="gm-streak-val">🔥 ${s.streak}</strong> <small>(最高 ${s.bestStreak})</small></span>
       </div>
       <div class="gm-stat-cats">
-        ${fmtCat("isolated", "🀄孤立牌")}
+        ${fmtCat("isolated", "🀄孤立牌(基本)")}
+        ${fmtCat("isolated_detailed", "🧩周辺牌孤立")}
         ${fmtCat("betaori", "🛡️ベタオリ")}
         ${fmtCat("push_fold", "⚖️押し引き")}
       </div>
@@ -170,6 +181,16 @@
       btn.classList.toggle("btn-secondary", act);
       btn.classList.toggle("btn-outline", !act);
     });
+    const sgBar = document.getElementById("gm-subgroup-bar");
+    if (sgBar) {
+      sgBar.classList.toggle("hidden", gmState.category !== "isolated_detailed");
+    }
+    document.querySelectorAll(".gm-subgroup-btn").forEach((btn) => {
+      const act = (btn.dataset.subgroup || "all") === gmState.subgroup;
+      btn.classList.toggle("active", act);
+      btn.classList.toggle("btn-secondary", act);
+      btn.classList.toggle("btn-outline", !act);
+    });
   }
 
   // ==================== 1. エンドレス比較クイズ ====================
@@ -186,8 +207,12 @@
     if (optWrap) optWrap.innerHTML = `<div class="nk-loading-box">問題を生成中...</div>`;
 
     try {
+      const sgParam =
+        gmState.category === "isolated_detailed"
+          ? `&subgroup=${encodeURIComponent(gmState.subgroup)}`
+          : "";
       const res = await fetch(
-        `/api/genma/quiz/new?category=${encodeURIComponent(gmState.category)}&choices=${gmState.choices}`
+        `/api/genma/quiz/new?category=${encodeURIComponent(gmState.category)}&choices=${gmState.choices}${sgParam}`
       );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       gmState.quiz = await res.json();
@@ -242,7 +267,26 @@
       const keyHint = `<span class="gm-key-hint">${idx + 1}</span>`;
       const tileSlot = document.createElement("div");
       tileSlot.className = "gm-option-tile-slot";
-      if (opt.tile && typeof window.createTileElement === "function") {
+      if (Array.isArray(opt.tiles) && opt.tiles.length > 0 && typeof window.createTileElement === "function") {
+        const groupDiv = document.createElement("div");
+        const isCompact = opt.tiles.length >= 5;
+        groupDiv.className = `gm-option-tiles-group${isCompact ? " compact-tiles" : ""}`;
+        const targetIdx = typeof opt.target_index === "number" ? opt.target_index : 0;
+        opt.tiles.forEach((tObj, tIdx) => {
+          const isTarget = tIdx === targetIdx;
+          const wrap = document.createElement("div");
+          wrap.className = isTarget ? "gm-target-tile-wrap" : "gm-ctx-tile-wrap";
+          if (isTarget) {
+            const pill = document.createElement("span");
+            pill.className = "gm-target-pill";
+            pill.textContent = "対象";
+            wrap.appendChild(pill);
+          }
+          wrap.appendChild(window.createTileElement(tObj, { clickable: false, small: isCompact }));
+          groupDiv.appendChild(wrap);
+        });
+        tileSlot.appendChild(groupDiv);
+      } else if (opt.tile && typeof window.createTileElement === "function") {
         tileSlot.appendChild(window.createTileElement(opt.tile, { clickable: false }));
       } else {
         const iconSpan = document.createElement("span");
@@ -254,11 +298,22 @@
       let rankMetaHtml = "";
       if (gmState.answered && det) {
         const dangerStr = det.danger_range ? `（放銃率目安 ${escapeHtml(det.danger_range)}）` : "";
-        const ordStr = q.category === "isolated" ? `優先度 #${det.order} / 12` : q.category === "betaori" ? `安全度 #${det.order} / 17 [${det.rank}]` : det.rank;
+        let ordStr = det.rank;
+        let subDesc = `${det.name}${dangerStr}`;
+        if (q.category === "isolated") {
+          ordStr = `優先度 #${det.order} / 12`;
+        } else if (q.category === "isolated_detailed") {
+          const totalN = det.table_size || 21;
+          ordStr = `序列 #${det.order} / ${totalN} [${det.rank}]`;
+          const canonStr = det.canonical_shape ? `基本形「${det.canonical_shape}」` : det.name;
+          subDesc = `${canonStr}`;
+        } else if (q.category === "betaori") {
+          ordStr = `安全度 #${det.order} / 17 [${det.rank}]`;
+        }
         rankMetaHtml = `
           <div class="gm-option-reveal ${det.is_correct ? "ok" : ""}">
-            <strong>${det.is_correct ? "⭕ 正解" : det.is_selected ? "❌ 選択" : "比較"}：${escapeHtml(ordStr)}</strong>
-            <span>${escapeHtml(det.name)}${dangerStr}</span>
+            <strong>${det.is_correct ? "⭕ 正解（最優先切り）" : det.is_selected ? "❌ 選択" : "比較"}：${escapeHtml(ordStr)}</strong>
+            <span>${escapeHtml(subDesc)}</span>
           </div>
         `;
       }
@@ -359,6 +414,7 @@
         safeSFX("uiClick");
         gmState.activeTableTab = result.ref_tab || "isolated";
         if (result.ref_matrix) gmState.activeMatrixKey = result.ref_matrix;
+        if (result.ref_subgroup) gmState.activeDetailedGroup = result.ref_subgroup;
         gmState.highlightRefIds = new Set(result.highlight_ref_ids || []);
         switchView("tables");
       });
@@ -391,6 +447,8 @@
 
     if (gmState.activeTableTab === "isolated") {
       renderIsolatedTable(mount, data.isolated_table || []);
+    } else if (gmState.activeTableTab === "isolated_detailed") {
+      renderIsolatedDetailedTable(mount, data.isolated_detailed_tables || {});
     } else if (gmState.activeTableTab === "betaori") {
       renderBetaoriTable(mount, data.betaori_table || []);
     } else {
@@ -402,6 +460,96 @@
     if (hi) {
       setTimeout(() => hi.scrollIntoView({ behavior: "smooth", block: "center" }), 60);
     }
+  }
+
+  function renderIsolatedDetailedTable(mount, tablesMap) {
+    const keys = ["19", "28", "37"];
+    const cur = tablesMap[gmState.activeDetailedGroup] || tablesMap["19"];
+    if (!cur) return;
+
+    const switcherHtml = keys
+      .map((k) => {
+        const t = tablesMap[k];
+        if (!t) return "";
+        const act = k === gmState.activeDetailedGroup;
+        return `<button type="button" class="btn ${act ? "btn-primary" : "btn-outline"} btn-sm gm-det-group-btn" data-dkey="${k}">${escapeHtml(t.section)}（${(t.rows || []).length}段階）</button>`;
+      })
+      .join("");
+
+    mount.innerHTML = `
+      <div class="gm-table-intro">
+        <strong>🧩 ${escapeHtml(cur.section)}：${escapeHtml(cur.label)}</strong>
+        <div class="gm-matrix-switcher">${switcherHtml}</div>
+        <p class="subtitle" style="margin-top:6px;">${escapeHtml(cur.summary)}</p>
+        <div class="gm-inequality-bar">
+          <span class="gm-ineq-label">価値序列（左ほど先に切る）:</span>
+          <code>${escapeHtml(cur.inequality_summary)}</code>
+        </div>
+      </div>
+      <div class="gm-ref-table-wrap">
+        <table class="gm-ref-table">
+          <thead>
+            <tr>
+              <th style="width:52px;">順位</th>
+              <th style="width:138px;">分類</th>
+              <th style="min-width:165px;">牌姿（金枠＝対象牌）</th>
+              <th style="width:130px;">形・条件</th>
+              <th>『現代麻雀技術論』の根拠</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    `;
+
+    const tbody = mount.querySelector("tbody");
+    (cur.rows || []).forEach((r) => {
+      const tr = document.createElement("tr");
+      if (gmState.highlightRefIds.has(r.id)) tr.classList.add("gm-ref-highlight");
+      if (r.is_benchmark) tr.classList.add("gm-ref-benchmark-row");
+      const condHtml = r.extra_condition
+        ? `<div class="gm-cell-exc">※条件: ${escapeHtml(r.extra_condition)}</div>`
+        : "";
+      tr.innerHTML = `
+        <td><strong>#${r.order}</strong></td>
+        <td><span class="gm-tier-badge ${r.tier_class}">${escapeHtml(r.tier)}</span></td>
+        <td class="gm-tile-cell"></td>
+        <td>
+          <strong>${escapeHtml(r.name)}</strong>
+          ${condHtml}
+        </td>
+        <td>${escapeHtml(r.reason)}</td>
+      `;
+      const tileCell = tr.querySelector(".gm-tile-cell");
+      const rowDiv = document.createElement("div");
+      rowDiv.className = "mini-tiles-row gm-mini-shape-row";
+      const targetPos = typeof r.example_target_pos === "number" ? r.example_target_pos : 0;
+      (r.example_codes || []).forEach((code, idx) => {
+        const tObj = makeTileFromCode(code);
+        if (tObj && typeof window.createTileElement === "function") {
+          const el = window.createTileElement(tObj, { small: true });
+          if (idx === targetPos) {
+            const w = document.createElement("span");
+            w.className = "gm-mini-target-wrap";
+            w.appendChild(el);
+            rowDiv.appendChild(w);
+          } else {
+            rowDiv.appendChild(el);
+          }
+        }
+      });
+      tileCell.appendChild(rowDiv);
+      tbody.appendChild(tr);
+    });
+
+    mount.querySelectorAll(".gm-det-group-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        safeSFX("uiClick");
+        gmState.activeDetailedGroup = btn.dataset.dkey || "19";
+        gmState.highlightRefIds.clear();
+        renderActiveTable();
+      });
+    });
   }
 
   function renderIsolatedTable(mount, rows) {
@@ -617,6 +765,15 @@
       });
     });
 
+    document.querySelectorAll(".gm-subgroup-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        safeSFX("uiClick");
+        gmState.subgroup = btn.dataset.subgroup || "all";
+        syncQuizFiltersUI();
+        loadNextQuiz();
+      });
+    });
+
     const autoToggle = document.getElementById("gm-toggle-autonext");
     if (autoToggle) {
       autoToggle.addEventListener("change", () => {
@@ -635,6 +792,7 @@
           bestStreak: 0,
           byCat: {
             isolated: { total: 0, correct: 0 },
+            isolated_detailed: { total: 0, correct: 0 },
             betaori: { total: 0, correct: 0 },
             push_fold: { total: 0, correct: 0 },
           },

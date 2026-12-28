@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from backend.genma_theory.tables import (
     BETAORI_SAFETY_TABLE,
+    ISOLATED_DETAILED_TABLES,
     ISOLATED_PRIORITY_TABLE,
     PUSH_FOLD_MATRICES,
 )
@@ -142,10 +143,167 @@ def _generate_isolated_quiz(rng: random.Random, num_choices: int = 2) -> Dict[st
 
     return {
         "category": "isolated",
-        "category_label": "🀄 孤立牌の切り順比較",
+        "category_label": "🀄 孤立牌の切り順比較（基本）",
         "ref_tab": "isolated",
         "prompt": "序盤の平場（東1局・3巡目・5ブロック未確定）で、最も価値が低く『先に切るべき』孤立牌はどれ？",
         "situation_badges": ["東1局・3巡目", "平場・メンゼン進行", "先に切る牌を選択"],
+        "options": options,
+        "correct_choice_id": best_opt["choice_id"],
+        "explanation": explanation,
+        "highlight_ref_ids": [o["ref_id"] for o in sorted_opts],
+    }
+
+
+def _instantiate_isolated_detailed_option(
+    entry: Dict[str, Any],
+    rng: random.Random,
+    used_suits: List[str],
+    table_size: int,
+) -> Dict[str, Any]:
+    """周辺牌あり孤立牌テーブルの1エントリから、色・左右反転をランダム化した牌姿を生成する"""
+    if entry.get("is_honor"):
+        code = rng.choice(["3z", "4z"])
+        tile = _make_tile(code)
+        return {
+            "ref_id": entry["id"],
+            "order": entry["order"],
+            "table_size": table_size,
+            "tier": entry["tier"],
+            "name": entry["name"],
+            "tile": tile,
+            "tiles": [tile],
+            "target_index": 0,
+            "shape_code": tile["name"],
+            "canonical_shape": entry["shape_label"],
+            "is_mirrored": False,
+            "extra_condition": entry.get("extra_condition", ""),
+            "label": f"孤立客風牌「{tile['name']}」",
+            "context": f"比較基準：オタ風（東場・南家での{tile['name']}・役なし）",
+            "reason": entry["reason"],
+        }
+
+    avail_suits = [s for s in SUIT_CHARS if s not in used_suits] or list(SUIT_CHARS)
+    suit = rng.choice(avail_suits)
+    used_suits.append(suit)
+
+    base_nums: List[int] = list(entry["nums"])
+    base_target_pos: int = int(entry["target_pos"])
+    mirror = rng.choice([False, True])
+
+    if mirror:
+        nums = [10 - n for n in reversed(base_nums)]
+        target_index = len(nums) - 1 - base_target_pos
+    else:
+        nums = base_nums
+        target_index = base_target_pos
+
+    is_mirrored = nums != base_nums
+    tiles = [_make_tile(f"{n}{suit}") for n in nums]
+    target_tile = tiles[target_index]
+    digits_str = "".join(str(n) for n in nums)
+    shape_code = f"{digits_str}{suit}"
+    extra_cond = entry.get("extra_condition", "")
+
+    if len(tiles) == 1:
+        label = f"単独「{target_tile['name']}」（{shape_code}）"
+        ctx = "周辺牌なし（比較基準の単独孤立牌）"
+    else:
+        label = f"{shape_code} の「{target_tile['name']}」"
+        ctx = f"牌姿 {shape_code} から余剰・孤立の「{target_tile['name']}」を切る場合"
+    if extra_cond:
+        ctx += f"【条件：{extra_cond}】"
+
+    return {
+        "ref_id": entry["id"],
+        "order": entry["order"],
+        "table_size": table_size,
+        "tier": entry["tier"],
+        "name": entry["name"],
+        "tile": target_tile,
+        "tiles": tiles,
+        "target_index": target_index,
+        "shape_code": shape_code,
+        "canonical_shape": entry["shape_label"],
+        "is_mirrored": is_mirrored,
+        "extra_condition": extra_cond,
+        "label": label,
+        "context": ctx,
+        "reason": entry["reason"],
+    }
+
+
+def _generate_isolated_detailed_quiz(
+    rng: random.Random,
+    num_choices: int = 2,
+    subgroup: str = "all",
+) -> Dict[str, Any]:
+    """
+    Web版『現代麻雀技術論』第1章 牌効率論14・15・16に基づく
+    「周辺牌あり孤立牌」の超精密比較クイズ（最も価値が低く先に切るべき形を選ぶ）
+    """
+    n = 3 if num_choices >= 3 else 2
+    sg = (subgroup or "all").strip().lower()
+    if sg not in ("19", "28", "37"):
+        sg = rng.choice(["19", "28", "37"])
+
+    table_meta = ISOLATED_DETAILED_TABLES[sg]
+    pool = list(table_meta["rows"])
+    table_size = len(pool)
+
+    # 実戦で迷いやすい適度な距離（order差 1〜9程度）のペア/トリオを優先抽出
+    chosen_entries: List[Dict[str, Any]] = []
+    max_allowed_gap = 8 if n == 2 else 12
+    for _ in range(45):
+        sample = rng.sample(pool, n)
+        orders = sorted(e["order"] for e in sample)
+        min_gap = min(orders[i + 1] - orders[i] for i in range(len(orders) - 1))
+        max_gap = orders[-1] - orders[0]
+        if min_gap >= 1 and max_gap <= max_allowed_gap:
+            chosen_entries = sample
+            break
+    if not chosen_entries:
+        chosen_entries = rng.sample(pool, n)
+
+    rng.shuffle(chosen_entries)
+    used_suits: List[str] = []
+    options = []
+    for idx, ent in enumerate(chosen_entries):
+        inst = _instantiate_isolated_detailed_option(ent, rng, used_suits, table_size)
+        inst["choice_id"] = f"opt_{idx}"
+        options.append(inst)
+
+    # 最も order が小さいもの（価値が低い＝先に切るべき牌）が正解
+    best_opt = min(options, key=lambda o: o["order"])
+    sorted_opts = sorted(options, key=lambda o: o["order"])
+
+    ineq_parts = []
+    mirror_notes = []
+    for o in sorted_opts:
+        canon_tag = f" / 基本形:{o['canonical_shape']}" if o.get("is_mirrored") else ""
+        ineq_parts.append(f"{o['shape_code']}（#{o['order']}{canon_tag}）")
+        if o.get("is_mirrored"):
+            mirror_notes.append(f"{o['shape_code']}＝{o['canonical_shape']}の反転形")
+
+    compare_line = " ＜ ".join(ineq_parts)
+    detail_lines = "\n".join(
+        f"・**{o['label']}**（#{o['order']}/{table_size}・{o['tier']}）：{o['reason']}"
+        for o in sorted_opts
+    )
+    mirror_line = f"\n（※左右反転対応：{' ／ '.join(mirror_notes)}）" if mirror_notes else ""
+
+    explanation = (
+        f"『現代麻雀技術論』【{table_meta['section']}】の価値序列（左ほど価値が低く先に切る）は\n"
+        f"**{compare_line}** です。{mirror_line}\n"
+        f"{detail_lines}"
+    )
+
+    return {
+        "category": "isolated_detailed",
+        "category_label": f"🧩 孤立牌（周辺牌あり：{table_meta['short_label']}）",
+        "ref_tab": "isolated_detailed",
+        "ref_subgroup": sg,
+        "prompt": f"【{table_meta['section']}】周辺牌を含めて比較したとき、ハイライトされた対象牌のうち最も価値が低く『先に切るべき』なのはどれ？",
+        "situation_badges": [table_meta["section"], "周辺牌・フォロー・コンボ比較", "先に切る牌を選択"],
         "options": options,
         "correct_choice_id": best_opt["choice_id"],
         "explanation": explanation,
@@ -492,19 +650,23 @@ def _generate_push_fold_quiz(rng: random.Random) -> Dict[str, Any]:
 def generate_genma_quiz(
     category: str = "mixed",
     choices: int = 2,
+    subgroup: str = "all",
     seed: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
     『現代麻雀技術論』準拠の比較クイズをランダム生成し、キャッシュへ登録して公開用辞書を返す。
-    category: "mixed" | "isolated" | "betaori" | "push_fold"
+    category: "mixed" | "isolated" | "isolated_detailed" | "betaori" | "push_fold"
+    subgroup: "all" | "19" | "28" | "37" (isolated_detailed 用)
     """
     rng = random.Random(seed)
     cat = (category or "mixed").strip().lower()
-    if cat not in ("isolated", "betaori", "push_fold"):
-        cat = rng.choice(["isolated", "betaori", "push_fold"])
+    if cat not in ("isolated", "isolated_detailed", "betaori", "push_fold"):
+        cat = rng.choice(["isolated", "isolated_detailed", "betaori", "push_fold"])
 
     if cat == "isolated":
         raw = _generate_isolated_quiz(rng, num_choices=choices)
+    elif cat == "isolated_detailed":
+        raw = _generate_isolated_detailed_quiz(rng, num_choices=choices, subgroup=subgroup)
     elif cat == "betaori":
         raw = _generate_betaori_quiz(rng, num_choices=choices)
     else:
@@ -519,12 +681,24 @@ def generate_genma_quiz(
     # 公開用辞書（正解ID・ランク・解説は伏せる）
     public_options = []
     for o in raw["options"]:
-        public_options.append({
+        if o.get("label"):
+            pub_label = o["label"]
+        elif raw["category"] in ("isolated", "betaori") and o.get("tile"):
+            pub_label = o["tile"]["name"]
+        else:
+            pub_label = o["name"]
+        pub_opt: Dict[str, Any] = {
             "choice_id": o["choice_id"],
             "tile": o.get("tile"),
-            "label": o["tile"]["name"] if (raw["category"] in ("isolated", "betaori") and o.get("tile")) else o["name"],
+            "label": pub_label,
             "context": o["context"],
-        })
+        }
+        if o.get("tiles") is not None:
+            pub_opt["tiles"] = o["tiles"]
+            pub_opt["target_index"] = o.get("target_index", 0)
+            pub_opt["shape_code"] = o.get("shape_code", "")
+            pub_opt["extra_condition"] = o.get("extra_condition", "")
+        public_options.append(pub_opt)
 
     return {
         "quiz_id": qid,
@@ -532,6 +706,7 @@ def generate_genma_quiz(
         "category_label": raw["category_label"],
         "ref_tab": raw["ref_tab"],
         "ref_matrix": raw.get("ref_matrix"),
+        "ref_subgroup": raw.get("ref_subgroup"),
         "prompt": raw["prompt"],
         "situation_badges": raw["situation_badges"],
         "options": public_options,
@@ -549,7 +724,7 @@ def evaluate_genma_quiz_answer(quiz_id: str, selected_choice_id: str) -> Optiona
 
     options_detail = []
     for o in raw["options"]:
-        options_detail.append({
+        det: Dict[str, Any] = {
             "choice_id": o["choice_id"],
             "is_correct": o["choice_id"] == raw["correct_choice_id"],
             "is_selected": o["choice_id"] == selected_choice_id,
@@ -560,7 +735,21 @@ def evaluate_genma_quiz_answer(quiz_id: str, selected_choice_id: str) -> Optiona
             "rank": o.get("rank") or o.get("tier") or "",
             "danger_range": o.get("danger_range"),
             "ref_id": o.get("ref_id"),
-        })
+        }
+        if o.get("tiles") is not None:
+            det["tiles"] = o["tiles"]
+            det["target_index"] = o.get("target_index", 0)
+            det["shape_code"] = o.get("shape_code", "")
+            det["canonical_shape"] = o.get("canonical_shape", "")
+            det["table_size"] = o.get("table_size")
+        options_detail.append(det)
+
+    if correct_opt.get("label"):
+        correct_label = correct_opt["label"]
+    elif raw["category"] in ("isolated", "betaori") and correct_opt.get("tile"):
+        correct_label = correct_opt["tile"]["name"]
+    else:
+        correct_label = correct_opt["name"]
 
     return {
         "status": "ok",
@@ -568,13 +757,10 @@ def evaluate_genma_quiz_answer(quiz_id: str, selected_choice_id: str) -> Optiona
         "category": raw["category"],
         "ref_tab": raw["ref_tab"],
         "ref_matrix": raw.get("ref_matrix"),
+        "ref_subgroup": raw.get("ref_subgroup"),
         "is_correct": is_correct,
         "correct_choice_id": raw["correct_choice_id"],
-        "correct_label": (
-            correct_opt["tile"]["name"]
-            if (raw["category"] in ("isolated", "betaori") and correct_opt.get("tile"))
-            else correct_opt["name"]
-        ),
+        "correct_label": correct_label,
         "explanation": raw["explanation"],
         "options_detail": options_detail,
         "highlight_ref_ids": raw.get("highlight_ref_ids") or [],

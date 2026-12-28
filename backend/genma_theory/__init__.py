@@ -4,6 +4,7 @@ from backend.genma_theory.quiz import (
 )
 from backend.genma_theory.tables import (
     BETAORI_SAFETY_TABLE,
+    ISOLATED_DETAILED_TABLES,
     ISOLATED_PRIORITY_TABLE,
     PUSH_FOLD_MATRICES,
     get_all_reference_tables,
@@ -11,6 +12,7 @@ from backend.genma_theory.tables import (
 
 __all__ = [
     "ISOLATED_PRIORITY_TABLE",
+    "ISOLATED_DETAILED_TABLES",
     "BETAORI_SAFETY_TABLE",
     "PUSH_FOLD_MATRICES",
     "get_all_reference_tables",

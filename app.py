@@ -719,14 +719,20 @@ def api_genma_tables():
 
 
 @app.get("/api/genma/quiz/new")
-def api_genma_quiz_new(category: str = "mixed", choices: int = 2):
+def api_genma_quiz_new(category: str = "mixed", choices: int = 2, subgroup: str = "all"):
     cat = (category or "mixed").strip().lower()
-    if cat not in ("mixed", "isolated", "betaori", "push_fold"):
+    if cat not in ("mixed", "isolated", "isolated_detailed", "betaori", "push_fold"):
         raise HTTPException(
             status_code=400,
-            detail="category は 'mixed', 'isolated', 'betaori', 'push_fold' のいずれかを指定してください",
+            detail="category は 'mixed', 'isolated', 'isolated_detailed', 'betaori', 'push_fold' のいずれかを指定してください",
         )
-    return generate_genma_quiz(category=cat, choices=max(2, min(3, int(choices))))
+    sg = (subgroup or "all").strip().lower()
+    if sg not in ("all", "19", "28", "37"):
+        raise HTTPException(
+            status_code=400,
+            detail="subgroup は 'all', '19', '28', '37' のいずれかを指定してください",
+        )
+    return generate_genma_quiz(category=cat, choices=max(2, min(3, int(choices))), subgroup=sg)
 
 
 @app.post("/api/genma/quiz/submit")

@@ -1142,7 +1142,8 @@
             <div class="gm-quiz-toolbar">
               <div class="gm-cat-group" role="group" aria-label="出題分野">
                 <button type="button" class="btn btn-primary btn-sm gm-cat-btn active" data-cat="mixed">🎲 全分野MIX</button>
-                <button type="button" class="btn btn-outline btn-sm gm-cat-btn" data-cat="isolated">🀄 孤立牌切り順</button>
+                <button type="button" class="btn btn-outline btn-sm gm-cat-btn" data-cat="isolated">🀄 孤立牌（基本）</button>
+                <button type="button" class="btn btn-outline btn-sm gm-cat-btn" data-cat="isolated_detailed">🧩 孤立牌（周辺牌あり）</button>
                 <button type="button" class="btn btn-outline btn-sm gm-cat-btn" data-cat="betaori">🛡️ ベタオリ安全度</button>
                 <button type="button" class="btn btn-outline btn-sm gm-cat-btn" data-cat="push_fold">⚖️ 押し引き基準</button>
               </div>
@@ -1157,6 +1158,14 @@
                 </label>
                 <button type="button" id="btn-gm-reset-stats" class="btn btn-outline btn-xs">↺ 成績リセット</button>
               </div>
+            </div>
+
+            <div id="gm-subgroup-bar" class="gm-subgroup-bar hidden" role="group" aria-label="周辺牌あり孤立牌の対象グループ">
+              <span class="gm-subgroup-label">🎯 比較グループ:</span>
+              <button type="button" class="btn btn-secondary btn-xs gm-subgroup-btn active" data-subgroup="all">🎲 全グループMIX（64種）</button>
+              <button type="button" class="btn btn-outline btn-xs gm-subgroup-btn" data-subgroup="19">1️⃣9️⃣ 孤立1・9牌（21種）</button>
+              <button type="button" class="btn btn-outline btn-xs gm-subgroup-btn" data-subgroup="28">2️⃣8️⃣ 孤立2・8牌（18種）</button>
+              <button type="button" class="btn btn-outline btn-xs gm-subgroup-btn" data-subgroup="37">3️⃣〜7️⃣ 孤立3〜7牌（25種）</button>
             </div>
 
             <div id="gm-stats-bar" class="gm-stats-bar"></div>
@@ -1178,7 +1187,8 @@
         <div id="gm-panel-tables" class="hidden">
           <div class="panel-card">
             <div class="gm-table-tabs" role="tablist">
-              <button type="button" class="btn btn-primary btn-sm gm-table-tab-btn active" data-ref-tab="isolated">🀄 孤立牌 切り順優先度表</button>
+              <button type="button" class="btn btn-primary btn-sm gm-table-tab-btn active" data-ref-tab="isolated">🀄 孤立牌（基本12段階）</button>
+              <button type="button" class="btn btn-outline btn-sm gm-table-tab-btn" data-ref-tab="isolated_detailed">🧩 孤立牌（周辺牌あり・64種）</button>
               <button type="button" class="btn btn-outline btn-sm gm-table-tab-btn" data-ref-tab="betaori">🛡️ ベタオリ安全度ランク表</button>
               <button type="button" class="btn btn-outline btn-sm gm-table-tab-btn" data-ref-tab="push_fold">⚖️ 押し引き判断基準マトリクス</button>
             </div>

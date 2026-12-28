@@ -7935,3 +7935,107 @@ body.ui-mobile .nk-seat-river .mj-tile.small-tile {
     grid-template-columns: 1fr;
   }
 }
+
+/* 周辺牌あり孤立牌比較（複数牌表示＆対象牌ハイライト） */
+.gm-subgroup-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: rgba(15, 38, 31, 0.72);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+}
+
+.gm-subgroup-label {
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: #7dd3fc;
+  margin-right: 4px;
+}
+
+.gm-option-tiles-group {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding-top: 4px;
+}
+
+.gm-option-tiles-group.compact-tiles {
+  gap: 2px;
+}
+
+.gm-ctx-tile-wrap {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  opacity: 0.92;
+}
+
+.gm-target-tile-wrap {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  transform: translateY(-6px);
+}
+
+.gm-target-tile-wrap .mj-tile {
+  box-shadow: 0 0 0 2px #facc15, 0 4px 12px rgba(250, 204, 21, 0.45);
+}
+
+.gm-target-pill {
+  font-size: 0.64rem;
+  font-weight: 900;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #f59e0b, #ef4444);
+  color: #fff;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.gm-inequality-bar {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(230, 193, 90, 0.32);
+  font-size: 0.78rem;
+  line-height: 1.55;
+  overflow-x: auto;
+}
+
+.gm-ineq-label {
+  font-weight: 800;
+  color: #fde68a;
+  margin-right: 6px;
+}
+
+.gm-inequality-bar code {
+  color: #e2e8f0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  word-break: break-word;
+}
+
+.gm-mini-shape-row {
+  align-items: flex-end;
+  flex-wrap: nowrap;
+  gap: 2px;
+}
+
+.gm-mini-target-wrap {
+  display: inline-flex;
+  transform: translateY(-3px);
+  border-radius: 5px;
+  box-shadow: 0 0 0 2px #facc15;
+}
+
+.gm-ref-table tr.gm-ref-benchmark-row {
+  background: rgba(56, 189, 248, 0.08);
+}
