@@ -746,11 +746,216 @@ ISOLATED_DETAILED_TABLES: Dict[str, Dict[str, Any]] = {
 }
 
 
+# ==================== 1c. グループ横断（1・9 × 2・8 × 3〜7）比較DAG＆早見マップ ====================
+# Web版『現代麻雀技術論』牌効率論14・15・16に明記されている共有基準（単独2・単独3）と
+# 本文中の橋渡し記述（2457≒1346、258＞15、24579≒13468、1345＜単独3）のみから構築した
+# 100% 厳密な半順序（DAG）。優劣が原典で未確定なペアは横断クイズから自動除外される。
+
+_CANONICAL_ALIAS: Dict[str, str] = {
+    "iso19_19_solo2": "iso28_10_2",
+    "iso37_02_solo2": "iso28_10_2",
+    "iso28_18_solo3": "iso37_11_3",
+}
+
+_CROSS_TIER_SCORES: Dict[str, int] = {
+    # Band 1: 単独2未満（1・9系 + 2・8フォロー系 + 両側フォロー23578）
+    "iso19_01_147": 1,
+    "iso19_02_144": 2,
+    "iso19_03_14": 3,
+    "iso19_04_146": 4,
+    "iso19_05_otakaze": 5,
+    "iso19_06_145": 6,
+    "iso19_07_124": 7,
+    "iso19_08_1224": 8,
+    "iso19_09_157": 9,
+    "iso19_10_156": 10,
+    "iso19_11_1": 11,
+    "iso19_12_134": 12,
+    "iso19_13_1123": 13,
+    "iso19_14_1567": 14,
+    "iso19_15_1456": 15,
+    "iso19_16_14556": 16,
+    "iso28_01_245": 16,
+    "iso19_17_15": 17,
+    "iso28_02_257": 17,
+    "iso19_18_1346": 18,
+    "iso28_03_2457": 18,
+    "iso28_04_255": 19,
+    "iso28_05_258": 20,
+    "iso28_06_25": 21,
+    "iso28_07_268": 22,
+    "iso28_08_2579": 23,
+    "iso28_09_267": 24,
+    "iso37_01_23578": 24,
+    # Anchor: 単独2
+    "iso28_10_2": 25,
+    # Band 2: 単独2超え〜単独3未満（1・9最強コンボ + 2・8コンボ + 3〜7フォロー系）
+    "iso19_20_13468": 26,
+    "iso28_11_24579": 26,
+    "iso37_03_356": 26,
+    "iso19_21_1345": 27,
+    "iso28_12_2678": 27,
+    "iso37_04_368": 27,
+    "iso28_13_2567": 28,
+    "iso37_05_336": 28,
+    "iso28_14_25667": 29,
+    "iso37_06_114": 29,
+    "iso28_15_2456": 30,
+    "iso37_07_36": 30,
+    "iso28_16_2234": 31,
+    "iso37_08_377": 31,
+    "iso28_17_26": 32,
+    "iso37_09_379": 32,
+    "iso37_10_378": 33,
+    # Anchor: 単独3
+    "iso37_11_3": 34,
+    # Band 3: 単独3超え（3〜7コンボ・亜リャンメン・中膨れ・4連形・7連形）
+    "iso37_12_1233": 35,
+    "iso37_13_3678": 36,
+    "iso37_14_36778": 37,
+    "iso37_15_1234": 38,
+    "iso37_16_37": 39,
+    "iso37_17_2344": 40,
+    "iso37_18_3567": 41,
+    "iso37_19_3345": 42,
+    "iso37_20_3445": 43,
+    "iso37_21_2345": 44,
+    "iso37_22_3456": 45,
+    "iso37_23_334566": 46,
+    "iso37_24_1234567": 47,
+    "iso37_25_2345678": 48,
+}
+
+
+def _build_isolated_cross_graph() -> Dict[str, Any]:
+    nodes: Dict[str, Dict[str, Any]] = {}
+    adj: Dict[str, set] = {}
+
+    # 1. 各ノードは自分の正規所属グループ（row["id"] not in _CANONICAL_ALIAS）から登録する
+    for grp_key in ("19", "28", "37"):
+        meta = ISOLATED_DETAILED_TABLES[grp_key]
+        for row in meta["rows"]:
+            if row["id"] in _CANONICAL_ALIAS:
+                continue
+            cid = row["id"]
+            score = _CROSS_TIER_SCORES[cid]
+            if score < 25:
+                band_id, band_label = "below_2", "単独2未満"
+            elif score == 25:
+                band_id, band_label = "anchor_2", "基準：単独2・8"
+            elif score < 34:
+                band_id, band_label = "between_2_3", "単独2超え〜単独3未満"
+            elif score == 34:
+                band_id, band_label = "anchor_3", "基準：単独3〜7"
+            else:
+                band_id, band_label = "above_3", "単独3超え"
+            node = dict(row)
+            node["id"] = cid
+            node["group"] = grp_key
+            node["section"] = meta["section"]
+            node["tier_score"] = score
+            node["band_id"] = band_id
+            node["band_label"] = band_label
+            nodes[cid] = node
+            adj[cid] = set()
+
+    # 2. 各セクション内の連鎖エッジ（共有基準ノードは正規IDへ統合）
+    for grp_key in ("19", "28", "37"):
+        meta = ISOLATED_DETAILED_TABLES[grp_key]
+        prev_cid = None
+        for row in meta["rows"]:
+            cid = _CANONICAL_ALIAS.get(row["id"], row["id"])
+            if prev_cid is not None and prev_cid != cid:
+                adj[prev_cid].add(cid)
+            prev_cid = cid
+
+    # 牌効率論15本文の明示的橋渡しルール
+    explicit_bridges = [
+        ("iso19_17_15", "iso28_03_2457"),    # 15 < 1346 ≒ 2457
+        ("iso19_17_15", "iso28_05_258"),     # 258 は両面を作るのでリャンカンの 15 より上
+        ("iso28_02_257", "iso19_18_1346"),   # 257 < 2457 ≒ 1346
+        ("iso19_18_1346", "iso28_04_255"),   # 1346 ≒ 2457 < 255
+        ("iso19_20_13468", "iso28_12_2678"), # 13468 ≒ 24579 < 2678
+        ("iso28_11_24579", "iso19_21_1345"), # 24579 ≒ 13468 < 1345
+        ("iso19_21_1345", "iso37_11_3"),     # 1345 < 単独3（2456ですら単独3未満）
+    ]
+    for u, v in explicit_bridges:
+        adj[u].add(v)
+
+    # 推移閉包（u < v が原典から厳密に導ける全ペア）
+    strictly_less: Dict[str, set] = {}
+    for start in nodes:
+        visited = set()
+        stack = list(adj[start])
+        while stack:
+            cur = stack.pop()
+            if cur not in visited:
+                visited.add(cur)
+                stack.extend(adj[cur])
+        strictly_less[start] = visited
+
+    # 非巡回（サイクルゼロ）を保証
+    for nid, reach in strictly_less.items():
+        if nid in reach:
+            raise ValueError(f"Cycle detected in isolated cross graph at {nid}")
+
+    return {
+        "nodes": nodes,
+        "strictly_less": strictly_less,
+    }
+
+
+_ISOLATED_CROSS_GRAPH = _build_isolated_cross_graph()
+
+
+def get_isolated_cross_graph() -> Dict[str, Any]:
+    return _ISOLATED_CROSS_GRAPH
+
+
+def _build_cross_reference_payload() -> Dict[str, Any]:
+    nodes = _ISOLATED_CROSS_GRAPH["nodes"]
+    bands_meta = [
+        ("below_2", "帯域①：単独2未満（フォロー付き1・9 / 2・8 / 両側フォロー23578）", "cut-early"),
+        ("anchor_2", "基準ラインA：単独の孤立2・8", "keep-mid"),
+        ("between_2_3", "帯域②：単独2超え〜単独3未満（最強1・9コンボ / 2・8コンボ / 片側フォロー3〜7）", "keep-high"),
+        ("anchor_3", "基準ラインB：単独の孤立3〜7", "keep-high"),
+        ("above_3", "帯域③：単独3超え（3〜7コンボ・亜リャンメン・中膨れ・4連形・7連形）", "keep-top"),
+    ]
+    bands = []
+    for bid, title, cls in bands_meta:
+        items = [
+            n for n in nodes.values() if n["band_id"] == bid
+        ]
+        items.sort(key=lambda x: (x["tier_score"], x["group"], x["order"]))
+        bands.append({
+            "band_id": bid,
+            "title": title,
+            "tier_class": cls,
+            "items": items,
+        })
+
+    return {
+        "title": "1・9 × 2・8 × 3〜7 グループ横断マップ（基準ライン＆逆転早見）",
+        "summary": "Web版『現代麻雀技術論』牌効率論14〜16に明記された「単独2」「単独3」の基準ラインと本文中の橋渡し比較から導かれる、グループをまたいだ厳密な力関係です。",
+        "bridges": [
+            {"rule": "245・257（2・8牌） ＜ 1346（1・9牌） ＜ 255・258（2・8牌）", "note": "本文で「2457 ≒ 1346」「258 ＞ 15」と明記。フォローの強い2・8（245・257）はコンボ1・9（1346）に逆転されます。"},
+            {"rule": "245〜267・単独2（2・8牌） ＜ 13468・1345（1・9牌）", "note": "最上位の1・9コンボ2種（13468・1345）は単独の孤立2すら上回り、フォロー付き2・8のすべてを逆転します。"},
+            {"rule": "23578の5（3〜7牌） ＜ 単独2 ＜ 13468・1345 / 24579〜26", "note": "両側にフォローがある23578の5は単独2未満まで急落するため、単独2や2超えの1・9／2・8コンボに逆転されます。"},
+            {"rule": "13468（1・9牌） ≒ 24579（2・8牌） ＜ 2678〜26（2・8牌） ＜ 単独3", "note": "本文で「24579 ≒ 13468」と明記。また2・8最強の26や1・9最強の1345も、単独の孤立3〜7には一歩譲ります。"},
+        ],
+        "bands": bands,
+    }
+
+
+ISOLATED_CROSS_REFERENCE: Dict[str, Any] = _build_cross_reference_payload()
+
+
 def get_all_reference_tables() -> Dict[str, Any]:
     """UIの早見表タブ向けに基準表データを一括返却する"""
     return {
         "isolated_table": ISOLATED_PRIORITY_TABLE,
         "isolated_detailed_tables": ISOLATED_DETAILED_TABLES,
+        "isolated_cross_reference": ISOLATED_CROSS_REFERENCE,
         "betaori_table": BETAORI_SAFETY_TABLE,
         "push_fold_matrices": PUSH_FOLD_MATRICES,
     }

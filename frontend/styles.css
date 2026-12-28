@@ -7939,14 +7939,20 @@ body.ui-mobile .nk-seat-river .mj-tile.small-tile {
 /* 周辺牌あり孤立牌比較（複数牌表示＆対象牌ハイライト） */
 .gm-subgroup-bar {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
+  flex-direction: column;
+  gap: 7px;
   margin-top: 10px;
-  padding: 8px 10px;
+  padding: 9px 11px;
   border-radius: 9px;
   background: rgba(15, 38, 31, 0.72);
   border: 1px solid rgba(56, 189, 248, 0.3);
+}
+
+.gm-option-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 
 .gm-subgroup-label {
@@ -7954,7 +7960,92 @@ body.ui-mobile .nk-seat-river .mj-tile.small-tile {
   font-weight: 800;
   color: #7dd3fc;
   margin-right: 4px;
+  min-width: 112px;
 }
+
+.gm-bridge-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.gm-bridge-card {
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(250, 204, 21, 0.35);
+}
+
+.gm-bridge-rule {
+  font-size: 0.82rem;
+  font-weight: 800;
+  color: #fde68a;
+  margin-bottom: 3px;
+}
+
+.gm-bridge-note {
+  font-size: 0.75rem;
+  color: #cbd5e1;
+  line-height: 1.45;
+}
+
+.gm-cross-bands {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.gm-cross-band {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(11, 21, 18, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+}
+
+.gm-cross-band-head {
+  margin-bottom: 8px;
+}
+
+.gm-cross-chip-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.gm-cross-chip {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(15, 38, 31, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+}
+
+.gm-cross-chip.gm-ref-highlight {
+  background: rgba(250, 204, 21, 0.22);
+  box-shadow: 0 0 0 2px #fde047;
+}
+
+.gm-cross-chip-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.74rem;
+  color: #f8fafc;
+}
+
+.gm-grp-tag {
+  font-size: 0.66rem;
+  font-weight: 800;
+  padding: 1px 5px;
+  border-radius: 999px;
+}
+
+.gm-grp-tag.grp-19 { background: rgba(244, 63, 94, 0.24); color: #fda4af; }
+.gm-grp-tag.grp-28 { background: rgba(56, 189, 248, 0.22); color: #7dd3fc; }
+.gm-grp-tag.grp-37 { background: rgba(16, 185, 129, 0.24); color: #6ee7b7; }
 
 .gm-option-tiles-group {
   display: flex;

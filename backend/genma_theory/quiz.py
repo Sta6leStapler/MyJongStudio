@@ -8,6 +8,7 @@ from backend.genma_theory.tables import (
     ISOLATED_DETAILED_TABLES,
     ISOLATED_PRIORITY_TABLE,
     PUSH_FOLD_MATRICES,
+    get_isolated_cross_graph,
 )
 from backend.tiles import code_to_tile34, tile34_to_dict, tile34_to_ja
 
@@ -232,37 +233,250 @@ def _instantiate_isolated_detailed_option(
     }
 
 
+_DIFFICULTY_META = {
+    "normal": {
+        "label": "標準",
+        "within_gap_2": 8,
+        "within_gap_3": 12,
+        "cross_gap_2": 15,
+        "cross_gap_3": 22,
+    },
+    "close": {
+        "label": "難問・僅差",
+        "within_gap_2": 3,
+        "within_gap_3": 5,
+        "cross_gap_2": 6,
+        "cross_gap_3": 10,
+    },
+    "adjacent": {
+        "label": "極限・超僅差",
+        "within_gap_2": 2,
+        "within_gap_3": 3,
+        "cross_gap_2": 3,
+        "cross_gap_3": 6,
+    },
+}
+
+_GROUP_SHORT_LABEL = {"19": "1・9牌", "28": "2・8牌", "37": "3〜7牌"}
+
+
+def _describe_cross_bridge(lo: Dict[str, Any], hi: Dict[str, Any]) -> str:
+    """グループ横断ペアの優劣根拠となる基準ライン・橋渡しルールを説明する"""
+    s_lo = lo["tier_score"]
+    s_hi = hi["tier_score"]
+    if lo["group"] == hi["group"]:
+        return f"同一グループ（{_GROUP_SHORT_LABEL[lo['group']]}）内の基本序列"
+    if s_lo < 25 and s_hi > 25:
+        if lo["group"] == "37":
+            return "逆転ライン：両側フォローの23578（単独2未満）＜ 単独2超えの強力コンボ"
+        if lo["group"] == "28" and hi["group"] == "19":
+            return "逆転ライン：フォロー付き2・8（単独2未満）＜ 単独2超えの最上位1・9コンボ（13468・1345）"
+        return "基準ライン「単独2」をまたぐ比較（単独2未満 ＜ 単独2超え）"
+    if s_lo < 34 and s_hi > 34:
+        return "基準ライン「単独3」をまたぐ比較（単独3未満 ＜ 単独3超え）"
+    if s_lo == 25 and s_hi > 25:
+        return "基準牌「単独2」との直接比較（単独2 ＜ 2超えコンボ／3〜7牌）"
+    if s_lo < 25 and s_hi == 25:
+        return "基準牌「単独2」との直接比較（単独2未満のフォロー形 ＜ 単独2）"
+    if s_lo < 34 and s_hi == 34:
+        return "基準牌「単独3」との直接比較（単独3未満 ＜ 単独3）"
+    if s_lo == 34 and s_hi > 34:
+        return "基準牌「単独3」との直接比較（単独3 ＜ 3超えコンボ）"
+    if s_lo <= 18 and s_hi <= 24:
+        return "牌効率論15の橋渡し根拠（2457 ≒ 1346、258 ＞ 15）による1・9牌と2・8牌の序列"
+    if 26 <= s_lo <= 33 and 26 <= s_hi <= 33:
+        return "牌効率論15の橋渡し根拠（24579 ≒ 13468）による単独2超え帯の序列"
+    return "Web版『現代麻雀技術論』牌効率論14〜16のグループ横断序列"
+
+
+def _generate_isolated_cross_quiz(
+    rng: random.Random,
+    num_choices: int = 2,
+    difficulty: str = "normal",
+) -> Dict[str, Any]:
+    """
+    1・9牌 × 2・8牌 × 3〜7牌をまたいだ厳密なグループ横断比較クイズ。
+    原典（牌効率論14〜16）の共有基準＆橋渡しルールから証明可能な全順序ペア/トリオのみを出題する。
+    """
+    n = 3 if num_choices >= 3 else 2
+    diff = difficulty if difficulty in _DIFFICULTY_META else "normal"
+    dmeta = _DIFFICULTY_META[diff]
+    graph = get_isolated_cross_graph()
+    nodes: Dict[str, Dict[str, Any]] = graph["nodes"]
+    strictly_less: Dict[str, set] = graph["strictly_less"]
+    all_ids = list(nodes.keys())
+
+    chosen_nodes: List[Dict[str, Any]] = []
+    if n == 2:
+        max_gap = dmeta["cross_gap_2"]
+        valid_pairs: List[Tuple[str, str]] = []
+        for u in all_ids:
+            nu = nodes[u]
+            for v in strictly_less[u]:
+                nv = nodes[v]
+                if nu["group"] == nv["group"]:
+                    continue
+                gap = abs(nv["tier_score"] - nu["tier_score"])
+                if gap <= max_gap:
+                    valid_pairs.append((u, v))
+        if not valid_pairs:
+            for u in all_ids:
+                for v in strictly_less[u]:
+                    if nodes[u]["group"] != nodes[v]["group"]:
+                        valid_pairs.append((u, v))
+        u, v = rng.choice(valid_pairs)
+        chosen_nodes = [nodes[u], nodes[v]]
+    else:
+        max_gap = dmeta["cross_gap_3"]
+        valid_triples: List[Tuple[str, str, str]] = []
+        for a in all_ids:
+            na = nodes[a]
+            for b in strictly_less[a]:
+                nb = nodes[b]
+                if abs(nb["tier_score"] - na["tier_score"]) > max_gap:
+                    continue
+                for c in strictly_less[b]:
+                    nc = nodes[c]
+                    if abs(nc["tier_score"] - na["tier_score"]) > max_gap:
+                        continue
+                    if len({na["group"], nb["group"], nc["group"]}) >= 2:
+                        valid_triples.append((a, b, c))
+        if not valid_triples:
+            for a in all_ids:
+                for b in strictly_less[a]:
+                    for c in strictly_less[b]:
+                        if len({nodes[a]["group"], nodes[b]["group"], nodes[c]["group"]}) >= 2:
+                            valid_triples.append((a, b, c))
+        a, b, c = rng.choice(valid_triples)
+        chosen_nodes = [nodes[a], nodes[b], nodes[c]]
+
+    # すでに厳密順序 a < b (< c) に並んでいるので、順位ランク(1..n)を付与した上でシャッフル
+    ranked_pairs = [(idx + 1, node) for idx, node in enumerate(chosen_nodes)]
+    ordered_nodes = list(chosen_nodes)
+    rng.shuffle(ranked_pairs)
+
+    used_suits: List[str] = []
+    options = []
+    for opt_idx, (cross_rank, node) in enumerate(ranked_pairs):
+        grp_size = len(ISOLATED_DETAILED_TABLES[node["group"]]["rows"])
+        inst = _instantiate_isolated_detailed_option(node, rng, used_suits, grp_size)
+        inst["choice_id"] = f"opt_{opt_idx}"
+        inst["cross_rank"] = cross_rank
+        inst["source_group"] = node["group"]
+        inst["source_group_label"] = _GROUP_SHORT_LABEL[node["group"]]
+        inst["band_label"] = node["band_label"]
+        inst["tier_score"] = node["tier_score"]
+        inst["context"] = f"【{_GROUP_SHORT_LABEL[node['group']]}】{inst['context']}"
+        options.append(inst)
+
+    sorted_opts = sorted(options, key=lambda o: o["cross_rank"])
+    best_opt = sorted_opts[0]
+
+    ineq_parts = []
+    mirror_notes = []
+    for o in sorted_opts:
+        canon_tag = f" / 基本形:{o['canonical_shape']}" if o.get("is_mirrored") else ""
+        ineq_parts.append(
+            f"{o['shape_code']}（{o['source_group_label']} #{o['order']}{canon_tag}）"
+        )
+        if o.get("is_mirrored"):
+            mirror_notes.append(f"{o['shape_code']}＝{o['canonical_shape']}の反転形")
+
+    bridge_notes = []
+    for i in range(len(ordered_nodes) - 1):
+        bn = _describe_cross_bridge(ordered_nodes[i], ordered_nodes[i + 1])
+        if bn not in bridge_notes:
+            bridge_notes.append(bn)
+
+    compare_line = " ＜ ".join(ineq_parts)
+    mirror_line = f"\n（※左右反転対応：{' ／ '.join(mirror_notes)}）" if mirror_notes else ""
+    bridge_line = "\n・**横断比較のポイント**：" + " ／ ".join(bridge_notes)
+    detail_lines = "\n".join(
+        f"・**{o['label']}**（{o['source_group_label']} #{o['order']}/{o['table_size']}・{o['band_label']}）：{o['reason']}"
+        for o in sorted_opts
+    )
+
+    explanation = (
+        f"『現代麻雀技術論』グループ横断（1・9 × 2・8 × 3〜7）の価値序列（左ほど価値が低く先に切る）は\n"
+        f"**{compare_line}** です。{mirror_line}{bridge_line}\n"
+        f"{detail_lines}"
+    )
+
+    # 採点比較用に order はクロス内順位(1..n)を返す一方、元テーブル順位も保持
+    for o in options:
+        o["section_order"] = o["order"]
+        o["order"] = o["cross_rank"]
+        o["table_size"] = len(options)
+        o["rank"] = f"{o['source_group_label']} #{o['section_order']} / {o['band_label']}"
+
+    return {
+        "category": "isolated_detailed",
+        "category_label": f"🌐 孤立牌 グループ横断比較（{dmeta['label']}）",
+        "ref_tab": "isolated_detailed",
+        "ref_subgroup": "cross",
+        "difficulty": diff,
+        "prompt": "【1・9 × 2・8 × 3〜7 グループ横断比較】異なる数字帯の周辺牌付き孤立牌のうち、最も価値が低く『先に切るべき』なのはどれ？",
+        "situation_badges": [
+            "1・9 × 2・8 × 3〜7 横断",
+            f"難易度: {dmeta['label']}",
+            "先に切る牌を選択",
+        ],
+        "options": options,
+        "correct_choice_id": best_opt["choice_id"],
+        "explanation": explanation,
+        "highlight_ref_ids": [o["ref_id"] for o in sorted_opts],
+    }
+
+
 def _generate_isolated_detailed_quiz(
     rng: random.Random,
     num_choices: int = 2,
     subgroup: str = "all",
+    difficulty: str = "normal",
 ) -> Dict[str, Any]:
     """
     Web版『現代麻雀技術論』第1章 牌効率論14・15・16に基づく
     「周辺牌あり孤立牌」の超精密比較クイズ（最も価値が低く先に切るべき形を選ぶ）
+    subgroup: "all" | "19" | "28" | "37" | "cross"
+    difficulty: "normal" | "close" | "adjacent"
     """
     n = 3 if num_choices >= 3 else 2
     sg = (subgroup or "all").strip().lower()
+    diff = (difficulty or "normal").strip().lower()
+    if diff not in _DIFFICULTY_META:
+        diff = "normal"
+
+    if sg == "cross":
+        return _generate_isolated_cross_quiz(rng, num_choices=n, difficulty=diff)
+
     if sg not in ("19", "28", "37"):
         sg = rng.choice(["19", "28", "37"])
 
+    dmeta = _DIFFICULTY_META[diff]
     table_meta = ISOLATED_DETAILED_TABLES[sg]
     pool = list(table_meta["rows"])
     table_size = len(pool)
 
-    # 実戦で迷いやすい適度な距離（order差 1〜9程度）のペア/トリオを優先抽出
+    # 難易度に応じた最大順位差で全有効組み合わせから一様抽出（100%難易度条件を厳守）
+    max_allowed_gap = dmeta["within_gap_2"] if n == 2 else dmeta["within_gap_3"]
     chosen_entries: List[Dict[str, Any]] = []
-    max_allowed_gap = 8 if n == 2 else 12
-    for _ in range(45):
-        sample = rng.sample(pool, n)
-        orders = sorted(e["order"] for e in sample)
-        min_gap = min(orders[i + 1] - orders[i] for i in range(len(orders) - 1))
-        max_gap = orders[-1] - orders[0]
-        if min_gap >= 1 and max_gap <= max_allowed_gap:
-            chosen_entries = sample
-            break
-    if not chosen_entries:
-        chosen_entries = rng.sample(pool, n)
+    if n == 2:
+        valid_pairs = [
+            (pool[i], pool[j])
+            for i in range(table_size)
+            for j in range(i + 1, table_size)
+            if (pool[j]["order"] - pool[i]["order"]) <= max_allowed_gap
+        ]
+        chosen_entries = list(rng.choice(valid_pairs))
+    else:
+        valid_triples = [
+            (pool[i], pool[j], pool[k])
+            for i in range(table_size)
+            for j in range(i + 1, table_size)
+            for k in range(j + 1, table_size)
+            if (pool[k]["order"] - pool[i]["order"]) <= max_allowed_gap
+        ]
+        chosen_entries = list(rng.choice(valid_triples))
 
     rng.shuffle(chosen_entries)
     used_suits: List[str] = []
@@ -299,11 +513,16 @@ def _generate_isolated_detailed_quiz(
 
     return {
         "category": "isolated_detailed",
-        "category_label": f"🧩 孤立牌（周辺牌あり：{table_meta['short_label']}）",
+        "category_label": f"🧩 孤立牌（周辺牌あり：{table_meta['short_label']}・{dmeta['label']}）",
         "ref_tab": "isolated_detailed",
         "ref_subgroup": sg,
+        "difficulty": diff,
         "prompt": f"【{table_meta['section']}】周辺牌を含めて比較したとき、ハイライトされた対象牌のうち最も価値が低く『先に切るべき』なのはどれ？",
-        "situation_badges": [table_meta["section"], "周辺牌・フォロー・コンボ比較", "先に切る牌を選択"],
+        "situation_badges": [
+            table_meta["section"],
+            f"難易度: {dmeta['label']}",
+            "先に切る牌を選択",
+        ],
         "options": options,
         "correct_choice_id": best_opt["choice_id"],
         "explanation": explanation,
@@ -651,12 +870,14 @@ def generate_genma_quiz(
     category: str = "mixed",
     choices: int = 2,
     subgroup: str = "all",
+    difficulty: str = "normal",
     seed: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
     『現代麻雀技術論』準拠の比較クイズをランダム生成し、キャッシュへ登録して公開用辞書を返す。
     category: "mixed" | "isolated" | "isolated_detailed" | "betaori" | "push_fold"
-    subgroup: "all" | "19" | "28" | "37" (isolated_detailed 用)
+    subgroup: "all" | "19" | "28" | "37" | "cross" (isolated_detailed 用)
+    difficulty: "normal" | "close" | "adjacent" (isolated_detailed 用)
     """
     rng = random.Random(seed)
     cat = (category or "mixed").strip().lower()
@@ -666,7 +887,12 @@ def generate_genma_quiz(
     if cat == "isolated":
         raw = _generate_isolated_quiz(rng, num_choices=choices)
     elif cat == "isolated_detailed":
-        raw = _generate_isolated_detailed_quiz(rng, num_choices=choices, subgroup=subgroup)
+        raw = _generate_isolated_detailed_quiz(
+            rng,
+            num_choices=choices,
+            subgroup=subgroup,
+            difficulty=difficulty,
+        )
     elif cat == "betaori":
         raw = _generate_betaori_quiz(rng, num_choices=choices)
     else:
@@ -707,6 +933,7 @@ def generate_genma_quiz(
         "ref_tab": raw["ref_tab"],
         "ref_matrix": raw.get("ref_matrix"),
         "ref_subgroup": raw.get("ref_subgroup"),
+        "difficulty": raw.get("difficulty"),
         "prompt": raw["prompt"],
         "situation_badges": raw["situation_badges"],
         "options": public_options,
@@ -742,6 +969,10 @@ def evaluate_genma_quiz_answer(quiz_id: str, selected_choice_id: str) -> Optiona
             det["shape_code"] = o.get("shape_code", "")
             det["canonical_shape"] = o.get("canonical_shape", "")
             det["table_size"] = o.get("table_size")
+            if o.get("source_group_label"):
+                det["source_group_label"] = o["source_group_label"]
+                det["section_order"] = o.get("section_order")
+                det["band_label"] = o.get("band_label")
         options_detail.append(det)
 
     if correct_opt.get("label"):

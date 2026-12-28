@@ -719,7 +719,12 @@ def api_genma_tables():
 
 
 @app.get("/api/genma/quiz/new")
-def api_genma_quiz_new(category: str = "mixed", choices: int = 2, subgroup: str = "all"):
+def api_genma_quiz_new(
+    category: str = "mixed",
+    choices: int = 2,
+    subgroup: str = "all",
+    difficulty: str = "normal",
+):
     cat = (category or "mixed").strip().lower()
     if cat not in ("mixed", "isolated", "isolated_detailed", "betaori", "push_fold"):
         raise HTTPException(
@@ -727,12 +732,23 @@ def api_genma_quiz_new(category: str = "mixed", choices: int = 2, subgroup: str 
             detail="category は 'mixed', 'isolated', 'isolated_detailed', 'betaori', 'push_fold' のいずれかを指定してください",
         )
     sg = (subgroup or "all").strip().lower()
-    if sg not in ("all", "19", "28", "37"):
+    if sg not in ("all", "19", "28", "37", "cross"):
         raise HTTPException(
             status_code=400,
-            detail="subgroup は 'all', '19', '28', '37' のいずれかを指定してください",
+            detail="subgroup は 'all', '19', '28', '37', 'cross' のいずれかを指定してください",
         )
-    return generate_genma_quiz(category=cat, choices=max(2, min(3, int(choices))), subgroup=sg)
+    diff = (difficulty or "normal").strip().lower()
+    if diff not in ("normal", "close", "adjacent"):
+        raise HTTPException(
+            status_code=400,
+            detail="difficulty は 'normal', 'close', 'adjacent' のいずれかを指定してください",
+        )
+    return generate_genma_quiz(
+        category=cat,
+        choices=max(2, min(3, int(choices))),
+        subgroup=sg,
+        difficulty=diff,
+    )
 
 
 @app.post("/api/genma/quiz/submit")

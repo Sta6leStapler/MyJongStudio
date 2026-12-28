@@ -723,17 +723,28 @@ def _dispatch(
         category = (_q_one(qs, "category", "mixed") or "mixed").strip().lower()
         choices = _parse_int(_q_one(qs, "choices"), 2) or 2
         subgroup = (_q_one(qs, "subgroup", "all") or "all").strip().lower()
+        difficulty = (_q_one(qs, "difficulty", "normal") or "normal").strip().lower()
         if category not in ("mixed", "isolated", "isolated_detailed", "betaori", "push_fold"):
             raise BridgeHTTPError(
                 400,
                 "category は 'mixed', 'isolated', 'isolated_detailed', 'betaori', 'push_fold' のいずれかを指定してください",
             )
-        if subgroup not in ("all", "19", "28", "37"):
+        if subgroup not in ("all", "19", "28", "37", "cross"):
             raise BridgeHTTPError(
                 400,
-                "subgroup は 'all', '19', '28', '37' のいずれかを指定してください",
+                "subgroup は 'all', '19', '28', '37', 'cross' のいずれかを指定してください",
             )
-        out = generate_genma_quiz(category=category, choices=max(2, min(3, choices)), subgroup=subgroup)
+        if difficulty not in ("normal", "close", "adjacent"):
+            raise BridgeHTTPError(
+                400,
+                "difficulty は 'normal', 'close', 'adjacent' のいずれかを指定してください",
+            )
+        out = generate_genma_quiz(
+            category=category,
+            choices=max(2, min(3, choices)),
+            subgroup=subgroup,
+            difficulty=difficulty,
+        )
         return 200, "application/json; charset=utf-8", json.dumps(out, ensure_ascii=False)
 
     if m == "POST" and path == "/api/genma/quiz/submit":

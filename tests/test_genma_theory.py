@@ -8,12 +8,14 @@ from fastapi.testclient import TestClient
 from app import app
 from backend.genma_theory import (
     BETAORI_SAFETY_TABLE,
+    ISOLATED_CROSS_REFERENCE,
     ISOLATED_DETAILED_TABLES,
     ISOLATED_PRIORITY_TABLE,
     PUSH_FOLD_MATRICES,
     evaluate_genma_quiz_answer,
     generate_genma_quiz,
     get_all_reference_tables,
+    get_isolated_cross_graph,
 )
 from backend.web_bridge import handle_api_request
 
@@ -130,6 +132,75 @@ class TestGenmaTheory(unittest.TestCase):
         self.assertTrue(saw_mirrored)
         self.assertTrue(saw_non_mirrored)
 
+    def test_difficulty_bounds_and_cross_group_dag(self) -> None:
+        # 1. 同グループ難易度ごとの最大順位差制約を厳密検証
+        expected_max = {
+            ("normal", 2): 8,
+            ("normal", 3): 12,
+            ("close", 2): 3,
+            ("close", 3): 5,
+            ("adjacent", 2): 2,
+            ("adjacent", 3): 3,
+        }
+        for (diff, ch), limit in expected_max.items():
+            for sg in ("19", "28", "37"):
+                for seed in range(15):
+                    q = generate_genma_quiz(
+                        category="isolated_detailed",
+                        choices=ch,
+                        subgroup=sg,
+                        difficulty=diff,
+                        seed=7000 + seed,
+                    )
+                    res = evaluate_genma_quiz_answer(q["quiz_id"], q["options"][0]["choice_id"])
+                    orders = [d["order"] for d in res["options_detail"]]
+                    self.assertLessEqual(max(orders) - min(orders), limit)
+
+        # 2. グループ横断DAGの整合性（逆転ペアは厳密比較可・ほぼ同等/未確定ペアは比較不可）
+        g = get_isolated_cross_graph()
+        sl = g["strictly_less"]
+        self.assertEqual(len(g["nodes"]), 61)
+        self.assertEqual(g["nodes"]["iso28_10_2"]["group"], "28")
+        self.assertEqual(g["nodes"]["iso28_10_2"]["order"], 10)
+        self.assertEqual(g["nodes"]["iso37_11_3"]["group"], "37")
+        self.assertEqual(g["nodes"]["iso37_11_3"]["order"], 11)
+        self.assertIn("iso19_18_1346", sl["iso28_01_245"])   # 245 < 1346
+        self.assertIn("iso28_05_258", sl["iso19_17_15"])     # 15 < 258
+        self.assertIn("iso19_20_13468", sl["iso28_09_267"])  # 267 < 13468
+        self.assertIn("iso19_21_1345", sl["iso37_01_23578"]) # 23578 < 1345
+        self.assertIn("iso37_11_3", sl["iso28_17_26"])       # 26 < 3
+        # 原典で「ほぼ同じ」／未確定ペアは誤って順序付けされていないこと
+        self.assertNotIn("iso28_03_2457", sl["iso19_18_1346"])
+        self.assertNotIn("iso19_18_1346", sl["iso28_03_2457"])
+        self.assertNotIn("iso28_11_24579", sl["iso19_20_13468"])
+        self.assertNotIn("iso19_20_13468", sl["iso28_11_24579"])
+        self.assertNotIn("iso37_07_36", sl["iso28_15_2456"])
+        self.assertNotIn("iso28_15_2456", sl["iso37_07_36"])
+
+        # 3. グループ横断クイズ（2択・3択・全難易度）
+        for diff in ("normal", "close", "adjacent"):
+            for ch in (2, 3):
+                for seed in range(15):
+                    q = generate_genma_quiz(
+                        category="isolated_detailed",
+                        choices=ch,
+                        subgroup="cross",
+                        difficulty=diff,
+                        seed=8000 + seed,
+                    )
+                    self.assertEqual(q["ref_subgroup"], "cross")
+                    self.assertEqual(q["difficulty"], diff)
+                    res = evaluate_genma_quiz_answer(q["quiz_id"], q["options"][0]["choice_id"])
+                    self.assertIsNotNone(res)
+                    # 最低2つの異なるグループが混在していること
+                    grps = {d["source_group_label"] for d in res["options_detail"]}
+                    self.assertGreaterEqual(len(grps), 2)
+                    # 全選択肢がDAG上で厳密な全順序になっていること
+                    ordered = sorted(res["options_detail"], key=lambda d: d["order"])
+                    for i in range(len(ordered) - 1):
+                        self.assertIn(ordered[i + 1]["ref_id"], sl[ordered[i]["ref_id"]])
+                    self.assertTrue(ordered[0]["is_correct"])
+
     def test_isolated_quiz_generation_and_scoring(self) -> None:
         for seed in range(40):
             q = generate_genma_quiz(category="isolated", choices=2 if seed % 2 == 0 else 3, seed=1000 + seed)
@@ -208,15 +279,32 @@ class TestGenmaTheory(unittest.TestCase):
         rbad = client.get("/api/genma/quiz/new?category=isolated_detailed&subgroup=99")
         self.assertEqual(rbad.status_code, 400)
 
+        rcross = client.get("/api/genma/quiz/new?category=isolated_detailed&choices=2&subgroup=cross&difficulty=adjacent")
+        self.assertEqual(rcross.status_code, 200)
+        qcross = rcross.json()
+        self.assertEqual(qcross["ref_subgroup"], "cross")
+        self.assertEqual(qcross["difficulty"], "adjacent")
+
+        rbad_diff = client.get("/api/genma/quiz/new?category=isolated_detailed&difficulty=godmode")
+        self.assertEqual(rbad_diff.status_code, 400)
+
         # Pyodide web_bridge 往復
         wt = json.loads(handle_api_request("GET", "/api/genma/tables", None))
         self.assertEqual(wt["status"], 200)
         wt_body = json.loads(wt["body"])
         self.assertEqual(len(wt_body["isolated_detailed_tables"]["19"]["rows"]), 21)
-        wq = json.loads(handle_api_request("GET", "/api/genma/quiz/new?category=isolated_detailed&choices=2&subgroup=37", None))
+        self.assertEqual(len(wt_body["isolated_cross_reference"]["bands"]), 5)
+        wq = json.loads(
+            handle_api_request(
+                "GET",
+                "/api/genma/quiz/new?category=isolated_detailed&choices=3&subgroup=cross&difficulty=close",
+                None,
+            )
+        )
         self.assertEqual(wq["status"], 200)
         wq_body = json.loads(wq["body"])
-        self.assertEqual(wq_body["ref_subgroup"], "37")
+        self.assertEqual(wq_body["ref_subgroup"], "cross")
+        self.assertEqual(wq_body["difficulty"], "close")
         ws = json.loads(
             handle_api_request(
                 "POST",

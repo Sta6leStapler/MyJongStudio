@@ -41,7 +41,8 @@
     initialized: false,
     view: "quiz", // "quiz" | "tables"
     category: "mixed",
-    subgroup: "all", // "all" | "19" | "28" | "37" (isolated_detailed 用)
+    subgroup: "all", // "all" | "19" | "28" | "37" | "cross" (isolated_detailed 用)
+    difficulty: "normal", // "normal" | "close" | "adjacent" (isolated_detailed 用)
     choices: 2,
     autoNext: false,
     autoNextTimer: null,
@@ -51,7 +52,7 @@
     lastResult: null,
     tablesData: null,
     activeTableTab: "isolated", // "isolated" | "isolated_detailed" | "betaori" | "push_fold"
-    activeDetailedGroup: "19", // "19" | "28" | "37"
+    activeDetailedGroup: "19", // "19" | "28" | "37" | "cross"
     activeMatrixKey: "child_vs_child",
     highlightRefIds: new Set(),
     stats: loadSavedStats(),
@@ -191,6 +192,12 @@
       btn.classList.toggle("btn-secondary", act);
       btn.classList.toggle("btn-outline", !act);
     });
+    document.querySelectorAll(".gm-diff-btn").forEach((btn) => {
+      const act = (btn.dataset.diff || "normal") === gmState.difficulty;
+      btn.classList.toggle("active", act);
+      btn.classList.toggle("btn-secondary", act);
+      btn.classList.toggle("btn-outline", !act);
+    });
   }
 
   // ==================== 1. エンドレス比較クイズ ====================
@@ -207,12 +214,12 @@
     if (optWrap) optWrap.innerHTML = `<div class="nk-loading-box">問題を生成中...</div>`;
 
     try {
-      const sgParam =
+      const extraParams =
         gmState.category === "isolated_detailed"
-          ? `&subgroup=${encodeURIComponent(gmState.subgroup)}`
+          ? `&subgroup=${encodeURIComponent(gmState.subgroup)}&difficulty=${encodeURIComponent(gmState.difficulty)}`
           : "";
       const res = await fetch(
-        `/api/genma/quiz/new?category=${encodeURIComponent(gmState.category)}&choices=${gmState.choices}${sgParam}`
+        `/api/genma/quiz/new?category=${encodeURIComponent(gmState.category)}&choices=${gmState.choices}${extraParams}`
       );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       gmState.quiz = await res.json();
@@ -303,8 +310,12 @@
         if (q.category === "isolated") {
           ordStr = `優先度 #${det.order} / 12`;
         } else if (q.category === "isolated_detailed") {
-          const totalN = det.table_size || 21;
-          ordStr = `序列 #${det.order} / ${totalN} [${det.rank}]`;
+          if (det.source_group_label) {
+            ordStr = `横断 ${det.order}位（${det.rank}）`;
+          } else {
+            const totalN = det.table_size || 21;
+            ordStr = `序列 #${det.order} / ${totalN} [${det.rank}]`;
+          }
           const canonStr = det.canonical_shape ? `基本形「${det.canonical_shape}」` : det.name;
           subDesc = `${canonStr}`;
         } else if (q.category === "betaori") {
@@ -448,7 +459,11 @@
     if (gmState.activeTableTab === "isolated") {
       renderIsolatedTable(mount, data.isolated_table || []);
     } else if (gmState.activeTableTab === "isolated_detailed") {
-      renderIsolatedDetailedTable(mount, data.isolated_detailed_tables || {});
+      renderIsolatedDetailedTable(
+        mount,
+        data.isolated_detailed_tables || {},
+        data.isolated_cross_reference || null
+      );
     } else if (gmState.activeTableTab === "betaori") {
       renderBetaoriTable(mount, data.betaori_table || []);
     } else {
@@ -462,12 +477,9 @@
     }
   }
 
-  function renderIsolatedDetailedTable(mount, tablesMap) {
+  function renderIsolatedDetailedTable(mount, tablesMap, crossRef = null) {
     const keys = ["19", "28", "37"];
-    const cur = tablesMap[gmState.activeDetailedGroup] || tablesMap["19"];
-    if (!cur) return;
-
-    const switcherHtml = keys
+    const switcherButtons = keys
       .map((k) => {
         const t = tablesMap[k];
         if (!t) return "";
@@ -475,6 +487,91 @@
         return `<button type="button" class="btn ${act ? "btn-primary" : "btn-outline"} btn-sm gm-det-group-btn" data-dkey="${k}">${escapeHtml(t.section)}（${(t.rows || []).length}段階）</button>`;
       })
       .join("");
+    const crossAct = gmState.activeDetailedGroup === "cross";
+    const switcherHtml =
+      switcherButtons +
+      (crossRef
+        ? `<button type="button" class="btn ${crossAct ? "btn-primary" : "btn-outline"} btn-sm gm-det-group-btn" data-dkey="cross">🌐 グループ横断マップ（基準＆逆転）</button>`
+        : "");
+
+    if (crossAct && crossRef) {
+      const bridgesHtml = (crossRef.bridges || [])
+        .map(
+          (b) => `
+          <div class="gm-bridge-card">
+            <div class="gm-bridge-rule">${escapeHtml(b.rule)}</div>
+            <div class="gm-bridge-note">${escapeHtml(b.note)}</div>
+          </div>`
+        )
+        .join("");
+
+      mount.innerHTML = `
+        <div class="gm-table-intro">
+          <strong>🌐 ${escapeHtml(crossRef.title)}</strong>
+          <div class="gm-matrix-switcher">${switcherHtml}</div>
+          <p class="subtitle" style="margin-top:6px;">${escapeHtml(crossRef.summary)}</p>
+        </div>
+        <div class="gm-bridge-list">${bridgesHtml}</div>
+        <div id="gm-cross-bands-mount" class="gm-cross-bands"></div>
+      `;
+
+      const bandsMount = mount.querySelector("#gm-cross-bands-mount");
+      const grpBadgeLabel = { "19": "1・9", "28": "2・8", "37": "3〜7" };
+      (crossRef.bands || []).forEach((band) => {
+        const sec = document.createElement("div");
+        sec.className = "gm-cross-band";
+        sec.innerHTML = `
+          <div class="gm-cross-band-head">
+            <span class="gm-tier-badge ${band.tier_class}">${escapeHtml(band.title)}</span>
+          </div>
+          <div class="gm-cross-chip-grid"></div>
+        `;
+        const grid = sec.querySelector(".gm-cross-chip-grid");
+        (band.items || []).forEach((item) => {
+          const chip = document.createElement("div");
+          chip.className = `gm-cross-chip${gmState.highlightRefIds.has(item.id) ? " gm-ref-highlight" : ""}`;
+          chip.title = item.reason || "";
+          chip.innerHTML = `
+            <div class="gm-cross-chip-top">
+              <span class="gm-grp-tag grp-${item.group}">${grpBadgeLabel[item.group] || item.group} #${item.order}</span>
+              <strong>${escapeHtml(item.shape_label)}</strong>
+            </div>
+            <div class="mini-tiles-row gm-mini-shape-row"></div>
+          `;
+          const rowDiv = chip.querySelector(".gm-mini-shape-row");
+          const targetPos = typeof item.example_target_pos === "number" ? item.example_target_pos : 0;
+          (item.example_codes || []).forEach((code, idx) => {
+            const tObj = makeTileFromCode(code);
+            if (tObj && typeof window.createTileElement === "function") {
+              const el = window.createTileElement(tObj, { small: true });
+              if (idx === targetPos) {
+                const w = document.createElement("span");
+                w.className = "gm-mini-target-wrap";
+                w.appendChild(el);
+                rowDiv.appendChild(w);
+              } else {
+                rowDiv.appendChild(el);
+              }
+            }
+          });
+          grid.appendChild(chip);
+        });
+        bandsMount.appendChild(sec);
+      });
+
+      mount.querySelectorAll(".gm-det-group-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          safeSFX("uiClick");
+          gmState.activeDetailedGroup = btn.dataset.dkey || "19";
+          gmState.highlightRefIds.clear();
+          renderActiveTable();
+        });
+      });
+      return;
+    }
+
+    const cur = tablesMap[gmState.activeDetailedGroup] || tablesMap["19"];
+    if (!cur) return;
 
     mount.innerHTML = `
       <div class="gm-table-intro">
@@ -769,6 +866,15 @@
       btn.addEventListener("click", () => {
         safeSFX("uiClick");
         gmState.subgroup = btn.dataset.subgroup || "all";
+        syncQuizFiltersUI();
+        loadNextQuiz();
+      });
+    });
+
+    document.querySelectorAll(".gm-diff-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        safeSFX("uiClick");
+        gmState.difficulty = btn.dataset.diff || "normal";
         syncQuizFiltersUI();
         loadNextQuiz();
       });

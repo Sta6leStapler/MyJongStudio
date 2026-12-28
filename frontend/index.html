@@ -1160,12 +1160,21 @@
               </div>
             </div>
 
-            <div id="gm-subgroup-bar" class="gm-subgroup-bar hidden" role="group" aria-label="周辺牌あり孤立牌の対象グループ">
-              <span class="gm-subgroup-label">🎯 比較グループ:</span>
-              <button type="button" class="btn btn-secondary btn-xs gm-subgroup-btn active" data-subgroup="all">🎲 全グループMIX（64種）</button>
-              <button type="button" class="btn btn-outline btn-xs gm-subgroup-btn" data-subgroup="19">1️⃣9️⃣ 孤立1・9牌（21種）</button>
-              <button type="button" class="btn btn-outline btn-xs gm-subgroup-btn" data-subgroup="28">2️⃣8️⃣ 孤立2・8牌（18種）</button>
-              <button type="button" class="btn btn-outline btn-xs gm-subgroup-btn" data-subgroup="37">3️⃣〜7️⃣ 孤立3〜7牌（25種）</button>
+            <div id="gm-subgroup-bar" class="gm-subgroup-bar hidden" role="group" aria-label="周辺牌あり孤立牌のオプション">
+              <div class="gm-option-row">
+                <span class="gm-subgroup-label">🎯 比較グループ:</span>
+                <button type="button" class="btn btn-secondary btn-xs gm-subgroup-btn active" data-subgroup="all">🎲 同グループMIX</button>
+                <button type="button" class="btn btn-outline btn-xs gm-subgroup-btn" data-subgroup="19">1️⃣9️⃣ 1・9牌（21種）</button>
+                <button type="button" class="btn btn-outline btn-xs gm-subgroup-btn" data-subgroup="28">2️⃣8️⃣ 2・8牌（18種）</button>
+                <button type="button" class="btn btn-outline btn-xs gm-subgroup-btn" data-subgroup="37">3️⃣〜7️⃣ 3〜7牌（25種）</button>
+                <button type="button" class="btn btn-outline btn-xs gm-subgroup-btn" data-subgroup="cross" title="1・9牌×2・8牌×3〜7牌をまたいだ厳密比較＆逆転問題">🌐 グループ横断（1・9×2・8×3〜7）</button>
+              </div>
+              <div class="gm-option-row">
+                <span class="gm-subgroup-label">🔥 難易度（順位差）:</span>
+                <button type="button" class="btn btn-secondary btn-xs gm-diff-btn active" data-diff="normal" title="バランスよく出題（2択:差1〜8 / 3択:差2〜12）">標準</button>
+                <button type="button" class="btn btn-outline btn-xs gm-diff-btn" data-diff="close" title="紛らわしい僅差ペア中心（2択:差1〜3 / 3択:差2〜5）">⚡ 難問・僅差（差1〜3）</button>
+                <button type="button" class="btn btn-outline btn-xs gm-diff-btn" data-diff="adjacent" title="隣り合わせ〜1つ飛ばしの超僅差＆逆転境界のみ（2択:差1〜2）">🔥 極限・超僅差（差1〜2）</button>
+              </div>
             </div>
 
             <div id="gm-stats-bar" class="gm-stats-bar"></div>
