@@ -62,6 +62,13 @@ from backend.genma_theory import (
     generate_genma_quiz,
     get_all_reference_tables,
 )
+from backend.compound_shapes import (
+    COMPOUND_SHAPE_CATEGORIES,
+    analyze_compound_shape,
+    evaluate_compound_quiz_answer,
+    generate_compound_quiz,
+    get_catalog_by_category,
+)
 
 app = FastAPI(title="雀神スタジオ - Local Mahjong AI & Training Suite")
 
@@ -207,6 +214,12 @@ class NanikiruScoreChoiceRequest(BaseModel):
 class GenmaQuizSubmitRequest(BaseModel):
     quiz_id: str
     selected_choice_id: str
+
+
+class CompoundQuizSubmitRequest(BaseModel):
+    quiz_id: str
+    selected_choice_id: Optional[str] = None
+    selected_nums: Optional[List[int]] = None
 
 
 
@@ -762,6 +775,48 @@ def api_genma_quiz_submit(req: GenmaQuizSubmitRequest):
             status_code=404,
             detail="クイズデータが見つかりません。新しい問題を出題してください。",
         )
+    return result
+
+
+# --- 複数枚複合形（4〜10枚形）分解・ツモ変化・相性ラボ API ---
+
+@app.get("/api/compound/catalog")
+def api_compound_catalog(category: str = "all"):
+    return {
+        "categories": COMPOUND_SHAPE_CATEGORIES,
+        "items": get_catalog_by_category(category),
+    }
+
+
+@app.get("/api/compound/analyze")
+def api_compound_analyze(shape: str = "344566m"):
+    try:
+        return analyze_compound_shape(shape)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/api/compound/quiz/new")
+def api_compound_quiz_new(
+    mode: str = "draw_drill",
+    quiz_type: str = "all",
+    length: str = "all",
+):
+    m = (mode or "draw_drill").strip().lower()
+    if m not in ("draw_drill", "compat_drill"):
+        raise HTTPException(status_code=400, detail="mode は 'draw_drill' または 'compat_drill' を指定してください")
+    return generate_compound_quiz(mode=m, quiz_type=quiz_type, length_filter=length)
+
+
+@app.post("/api/compound/quiz/submit")
+def api_compound_quiz_submit(req: CompoundQuizSubmitRequest):
+    result = evaluate_compound_quiz_answer(
+        quiz_id=req.quiz_id,
+        selected_choice_id=req.selected_choice_id,
+        selected_nums=req.selected_nums,
+    )
+    if result is None:
+        raise HTTPException(status_code=404, detail="クイズデータが見つかりません。新しい問題を出題してください。")
     return result
 
 

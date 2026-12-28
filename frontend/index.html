@@ -76,6 +76,7 @@
       <button class="nav-btn" data-tab="riichi-reading"><span class="nav-full">🎯 リーチ待ち読み</span><span class="nav-short"><span class="nav-ico">🎯</span><span>待ち読み</span></span></button>
       <button class="nav-btn" data-tab="opening-strategy"><span class="nav-full">🧭 配牌・序盤判断</span><span class="nav-short"><span class="nav-ico">🧭</span><span>序盤</span></span></button>
       <button class="nav-btn" data-tab="genma-theory"><span class="nav-full">📖 現代麻雀技術論</span><span class="nav-short"><span class="nav-ico">📖</span><span>技術論</span></span></button>
+      <button class="nav-btn" data-tab="compound-shapes"><span class="nav-full">🧩 複合形・分解ラボ</span><span class="nav-short"><span class="nav-ico">🧩</span><span>複合形</span></span></button>
       <button class="nav-btn" data-tab="efficiency"><span class="nav-full">📐 牌効率トレーナー＆計算機</span><span class="nav-short"><span class="nav-ico">📐</span><span>牌効率</span></span></button>
       <button class="nav-btn" data-tab="dashboard"><span class="nav-full">📊 統合カルテ・苦手復習 (<span id="nav-mistake-count">0</span>)</span><span class="nav-short"><span class="nav-ico">📊</span><span>カルテ<b id="nav-mistake-count-mobile"></b></span></span></button>
     </nav>
@@ -1207,6 +1208,81 @@
       </div>
     </section>
 
+    <!-- ==================== 2.9. 複合形・分解ラボタブ（4〜10枚形 分解・ツモ変化・相性） ==================== -->
+    <section id="tab-compound-shapes" class="tab-panel">
+      <div class="cs-layout">
+        <div class="panel-card cs-header-card">
+          <div class="cs-header-top">
+            <div>
+              <h2 style="margin:0;">🧩 複数枚複合形・分解＆相性ラボ（4〜10枚形）</h2>
+              <p class="subtitle">
+                <code>344566m</code> や4〜10枚複合形を厳密分解し、<strong>全ツモ牌の変化・受け入れ枚数・他構成（雀頭あり／ヘッドレス／ブロック過不足）との相性</strong>を図鑑とクイズで体得します。
+              </p>
+            </div>
+            <div class="cs-view-tabs" role="tablist">
+              <button type="button" class="btn btn-primary btn-sm cs-view-btn active" data-cs-view="explore">📖 図鑑 ＆ 自由入力分解</button>
+              <button type="button" class="btn btn-outline btn-sm cs-view-btn" data-cs-view="draw_drill">🧩 ツモ変化・受け入れクイズ</button>
+              <button type="button" class="btn btn-outline btn-sm cs-view-btn" data-cs-view="compat_drill">🤝 他構成との相性クイズ</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- ========== ビュー1: パターン別図鑑 ＆ 自由入力アナライザー ========== -->
+        <div id="cs-panel-explore">
+          <div class="panel-card">
+            <div class="cs-custom-bar">
+              <label for="cs-input-shape" class="cs-input-label">🔍 任意の単色複合形を分解解析:</label>
+              <input
+                type="text"
+                id="cs-input-shape"
+                class="text-input cs-shape-input"
+                value="344566m"
+                placeholder="例: 344566m / 2345678p / 1233445667s"
+              />
+              <button type="button" id="btn-cs-analyze" class="btn btn-primary btn-sm">⚡ 分解・ツモ変化を解析</button>
+              <div class="cs-quick-examples">
+                <span>代表例:</span>
+                <button type="button" class="btn btn-outline btn-xs cs-quick-btn" data-shape="344566m">344566m</button>
+                <button type="button" class="btn btn-outline btn-xs cs-quick-btn" data-shape="3456m">3456m</button>
+                <button type="button" class="btn btn-outline btn-xs cs-quick-btn" data-shape="23456p">23456p</button>
+                <button type="button" class="btn btn-outline btn-xs cs-quick-btn" data-shape="3334567s">3334567s</button>
+                <button type="button" class="btn btn-outline btn-xs cs-quick-btn" data-shape="2223456789m">2223456789m</button>
+              </div>
+            </div>
+            <div id="cs-analyze-error" class="rr-warn-text hidden" style="margin-top:6px;"></div>
+
+            <div class="cs-cat-filter-bar" id="cs-cat-filter-bar" role="group" aria-label="枚数カテゴリ"></div>
+            <div class="cs-catalog-strip" id="cs-catalog-strip"></div>
+          </div>
+
+          <div id="cs-analysis-mount" class="cs-analysis-mount"></div>
+        </div>
+
+        <!-- ========== ビュー2 & 3 共通クイズステージ（ツモ変化クイズ / 相性クイズ） ========== -->
+        <div id="cs-panel-quiz" class="hidden">
+          <div class="panel-card">
+            <div class="cs-quiz-toolbar">
+              <div id="cs-qtype-group" class="cs-filter-group" role="group" aria-label="出題タイプ"></div>
+              <div id="cs-len-group" class="cs-filter-group" role="group" aria-label="対象枚数">
+                <button type="button" class="btn btn-secondary btn-xs cs-len-btn active" data-len="all">全枚数</button>
+                <button type="button" class="btn btn-outline btn-xs cs-len-btn" data-len="len4">4枚</button>
+                <button type="button" class="btn btn-outline btn-xs cs-len-btn" data-len="len5">5枚</button>
+                <button type="button" class="btn btn-outline btn-xs cs-len-btn" data-len="len6">6枚</button>
+                <button type="button" class="btn btn-outline btn-xs cs-len-btn" data-len="len7">7枚</button>
+                <button type="button" class="btn btn-outline btn-xs cs-len-btn" data-len="len8_10">8〜10枚</button>
+              </div>
+              <button type="button" id="btn-cs-reset-stats" class="btn btn-outline btn-xs">↺ 成績リセット</button>
+            </div>
+
+            <div id="cs-stats-bar" class="gm-stats-bar"></div>
+
+            <div id="cs-quiz-stage" class="cs-quiz-stage"></div>
+            <div id="cs-quiz-feedback" class="gm-quiz-feedback hidden"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- ==================== 3. 牌効率トレーナー＆計算機タブ ==================== -->
     <section id="tab-efficiency" class="tab-panel">
       <div class="drill-layout">
@@ -1417,6 +1493,7 @@
   <script src="./riichi_reading.js?v=20261216q"></script>
   <script src="./opening_strategy.js?v=20261216q"></script>
   <script src="./genma_theory.js?v=20261216q"></script>
+  <script src="./compound_shapes.js?v=20261216q"></script>
 </body>
 </html>
 

@@ -49,6 +49,13 @@ from backend.genma_theory import (
     generate_genma_quiz,
     get_all_reference_tables,
 )
+from backend.compound_shapes import (
+    COMPOUND_SHAPE_CATEGORIES,
+    analyze_compound_shape,
+    evaluate_compound_quiz_answer,
+    generate_compound_quiz,
+    get_catalog_by_category,
+)
 from backend.storage import (
     DATA_DIR,
     STORAGE_PATH,
@@ -752,6 +759,43 @@ def _dispatch(
         result = evaluate_genma_quiz_answer(
             quiz_id=str(req.get("quiz_id", "")),
             selected_choice_id=str(req.get("selected_choice_id", "")),
+        )
+        if result is None:
+            raise BridgeHTTPError(404, "クイズデータが見つかりません。新しい問題を出題してください。")
+        return 200, "application/json; charset=utf-8", json.dumps(result, ensure_ascii=False)
+
+    # ---------- 複数枚複合形（4〜10枚形）分解・ツモ変化・相性ラボ ----------
+    if m == "GET" and path == "/api/compound/catalog":
+        category = _q_one(qs, "category", "all") or "all"
+        out = {
+            "categories": COMPOUND_SHAPE_CATEGORIES,
+            "items": get_catalog_by_category(category),
+        }
+        return 200, "application/json; charset=utf-8", json.dumps(out, ensure_ascii=False)
+
+    if m == "GET" and path == "/api/compound/analyze":
+        shape = _q_one(qs, "shape", "344566m") or "344566m"
+        try:
+            out = analyze_compound_shape(shape)
+        except ValueError as e:
+            raise BridgeHTTPError(400, str(e))
+        return 200, "application/json; charset=utf-8", json.dumps(out, ensure_ascii=False)
+
+    if m == "GET" and path == "/api/compound/quiz/new":
+        mode = (_q_one(qs, "mode", "draw_drill") or "draw_drill").strip().lower()
+        quiz_type = (_q_one(qs, "quiz_type", "all") or "all").strip().lower()
+        length = (_q_one(qs, "length", "all") or "all").strip().lower()
+        if mode not in ("draw_drill", "compat_drill"):
+            raise BridgeHTTPError(400, "mode は 'draw_drill' または 'compat_drill' を指定してください")
+        out = generate_compound_quiz(mode=mode, quiz_type=quiz_type, length_filter=length)
+        return 200, "application/json; charset=utf-8", json.dumps(out, ensure_ascii=False)
+
+    if m == "POST" and path == "/api/compound/quiz/submit":
+        req = _parse_json_body(body_text)
+        result = evaluate_compound_quiz_answer(
+            quiz_id=str(req.get("quiz_id", "")),
+            selected_choice_id=req.get("selected_choice_id"),
+            selected_nums=req.get("selected_nums"),
         )
         if result is None:
             raise BridgeHTTPError(404, "クイズデータが見つかりません。新しい問題を出題してください。")
